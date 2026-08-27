@@ -50,12 +50,7 @@ class Server {
 		listener = new NetSocket();
 		listener.bind(addr, port); // NetSocket.bind sets SO_REUSEADDR where the target's std doesn't
 		listener.listen(1024);
-		// NOTE (C# / hxcs): this is why the C# target can't currently host the server.
-		// hxcs's accept() constructs a .NET NetworkStream, which .NET forbids on a
-		// non-blocking socket (accepted sockets inherit the listener's blocking mode).
-		// A blocking-socket reactor variant would run on C#, but that trades away the
-		// non-blocking write backpressure below — so the API is left unchanged here.
-		listener.setBlocking(false);
+		listener.setBlocking(false); // no-op on C# (NetSocket keeps its sockets blocking there)
 
 		logger.log("+ server " + addr + ":" + port + " started\n");
 		running = true;

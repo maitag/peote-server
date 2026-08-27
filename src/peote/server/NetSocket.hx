@@ -137,8 +137,16 @@ class NetSocket {
 	public inline function listen(connections:Int):Void
 		sock.listen(connections);
 
-	public inline function setBlocking(b:Bool):Void
+	public inline function setBlocking(b:Bool):Void {
+		// Keep sockets BLOCKING on C#: .NET forbids the NetworkStream that hxcs's
+		// accept() builds on a non-blocking socket (accepted sockets inherit the
+		// listener's mode). `select` still drives readiness, and readFrom() does a
+		// single read per event, so blocking sockets never actually block on read;
+		// writes block (the write-backpressure trade-off noted in the README).
+		#if !cs
 		sock.setBlocking(b);
+		#end
+	}
 
 	public inline function accept():NetSocket
 		return new NetSocket(sock.accept());
