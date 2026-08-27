@@ -15,10 +15,8 @@ share one server and can talk to each other through the same joint.
 
 - **Cross-target `sys.net.*`** — one source runs on **Neko, HashLink, hxcpp
   (native binary) and Python**; the full integration suite passes on all four in CI.
-  No external haxelib dependencies. (Two Haxe targets can't currently host the
-  server: **JVM**, whose `sys.net.Socket.setBlocking` is unimplemented, and **Go**
-  via hx2go, whose `sys.net.Socket` `bind`/`listen`/`select` are still `TODO` stubs
-  — the code compiles and runs on both, but no real socket is opened.)
+  No external haxelib dependencies. (Other targets are limited by their `sys.net`
+  std — see [Target support](#target-support).)
 - **Single-threaded `Socket.select()` reactor** — reproduces the original's
   single-threaded event model. This is deliberate: the joints routing tables are
   shared mutable state mutated without locks, so a single-threaded reactor keeps
@@ -78,6 +76,23 @@ haxe -cp src -main Main -hl bin/peote-server.hl && hl bin/peote-server.hl peote-
 # C++ native binary (needs: haxelib install hxcpp)
 haxe -cp src -main Main -cpp bin/cpp && ./bin/cpp/Main peote-server.conf
 ```
+
+## Target support
+
+The reactor needs a `sys.net.Socket` that fully supports non-blocking mode +
+`select`. Where a target's standard library falls short, it's noted below (each
+was verified in this repo, not assumed):
+
+| Target | Status | Notes |
+|--------|--------|-------|
+| **Neko** | ✅ runs | full suite in CI |
+| **HashLink** | ✅ runs | full suite in CI (core runtime only — the pure-Haxe SHA-1 avoids `fmt.hdll`) |
+| **C++** (hxcpp) | ✅ runs | full suite in CI; native binary |
+| **Python** | ✅ runs | full suite in CI |
+| **JVM / Java** | ❌ | `sys.net.Socket.select` **and** `setBlocking` throw `NotImplementedException` (both Haxe 4.3 and the 5.0 nightly) |
+| **PHP** | ❌ | compiles and accepts connections, but Haxe's `sys/net/Socket.select` crashes right after `accept` on PHP 8 (`spl_object_id(null)` at `Socket.php:184`) — a Haxe stdlib bug |
+| **C#** (hxcs) | ⚠️ | works only with a *blocking-socket* reactor: .NET forbids the `NetworkStream` that `accept()` builds on a non-blocking socket. The current reactor is non-blocking (for write backpressure), so C# isn't wired up — a blocking variant would add it |
+| **Go** (hx2go) | ❌ | experimental; `sys.net.Socket` `bind`/`listen`/`accept`/`select` are `TODO` stubs, so no real socket opens (the code still compiles + builds a Go binary — a compile-only CI job, allowed to fail, covers that) |
 
 ## Use as a library
 
