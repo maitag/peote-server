@@ -15,7 +15,7 @@ concurrency:
 
 # The jobs below have no `needs:` between them, so they all run in parallel:
 #   - unit         x2  (Haxe 4.2.5, 4.3.7)
-#   - integration  x6  (neko, python, cpp, hl, php 7.4, php 8.3 — every supported target)
+#   - integration  x7  (neko, python, cpp, hl, php 7.4, php 8.3, jvm — every supported target)
 #   - go-compile   x1  (experimental, allowed to fail)
 
 jobs:
@@ -54,6 +54,7 @@ jobs:
           - { target: hl,     server_cmd: hl,          server_args: bin/peote-server.hl }
           - { target: php74,  php: "7.4", server_cmd: php, server_args: bin/php/index.php }
           - { target: php83,  php: "8.3", server_cmd: php, server_args: bin/php/index.php }
+          - { target: jvm,    server_cmd: java, server_args: "-jar bin/peote-server.jar" }
     steps:
       - uses: actions/checkout@v4
       - name: Set up Haxe + Neko
@@ -77,6 +78,12 @@ jobs:
           php-version: ${{ matrix.php }}
           extensions: sockets, mbstring
 
+      - name: Set up JDK + hxjava
+        if: matrix.target == 'jvm'
+        run: |
+          sudo apt-get update && sudo apt-get install -y default-jdk
+          haxelib install hxjava --quiet --always
+
       - name: Build & install HashLink core runtime
         if: matrix.target == 'hl'
         run: |
@@ -98,6 +105,7 @@ jobs:
             cpp)        haxe -cp src -main Main -cpp bin/cpp ;;
             hl)         haxe -cp src -main Main -hl bin/peote-server.hl ;;
             php74|php83) haxe -cp src -main Main -php bin/php ;;
+            jvm)        haxe -cp src -main Main --jvm bin/peote-server.jar ;;
           esac
 
       # --- run the full suite against this target ---

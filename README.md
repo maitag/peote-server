@@ -13,16 +13,19 @@ share one server and can talk to each other through the same joint.
 
 ## Design
 
-- **Cross-target `sys.net.*`** — one source runs on **Neko, HashLink, hxcpp
-  (native binary), Python and PHP** (7.4 and 8.x); the full integration suite passes
-  on all of them in CI. No external haxelib dependencies. (A couple of other targets
-  are limited by their `sys.net` std — see [Target support](#target-support).)
+- **Cross-target networking** — one source runs on **Neko, HashLink, hxcpp
+  (native binary), Python, PHP** (7.4 and 8.x) **and the JVM**; the full integration
+  suite passes on all of them in CI. Most targets use `sys.net.Socket`; the JVM (whose
+  `sys.net.Socket.select` is unimplemented) uses a `java.nio` backend behind a single
+  `#if` in [`NetSocket`](src/peote/server/NetSocket.hx). No external haxelib
+  dependencies. (A couple of targets remain limited — see [Target support](#target-support).)
 - **Single-threaded `Socket.select()` reactor** — reproduces the original's
   single-threaded event model. This is deliberate: the joints routing tables are
   shared mutable state mutated without locks, so a single-threaded reactor keeps
   that invariant and avoids data races a thread-per-connection design would add.
-- **WebSocket support is hand-rolled** with only the Haxe standard library
-  (`haxe.crypto.Sha1` + `Base64` for the handshake, byte ops for the frame codec).
+- **WebSocket support is hand-rolled** with no dependencies — a small pure-Haxe
+  `Sha1` (so no native crypto, e.g. HashLink's `fmt.hdll`) + `haxe.crypto.Base64`
+  for the handshake, and byte ops for the frame codec.
 - **Hardened** — a parse error or malformed input drops only the offending
   connection; it can never take down the server.
 
@@ -40,6 +43,7 @@ src/
     Connection.hx     per-connection state + the joint-protocol byte parser
     Joints.hx         the routing model (users, joints, connect/disconnect/broadcast)
     WebSocket.hx      server handshake + binary frame decode/encode
+    NetSocket.hx      socket abstraction (sys.net everywhere; java.nio on the JVM)
     Config.hx         config-file parsing + defaults
     Logger.hx         logging (file / STDOUT, ACCESS / ERROR types)
     Bin.hx            small haxe.io.Bytes helpers
@@ -75,6 +79,8 @@ haxe -cp src -main Main -python bin/peote-server.py && python3 bin/peote-server.
 haxe -cp src -main Main -hl bin/peote-server.hl && hl bin/peote-server.hl peote-server.conf
 # C++ native binary (needs: haxelib install hxcpp)
 haxe -cp src -main Main -cpp bin/cpp && ./bin/cpp/Main peote-server.conf
+# JVM (needs: haxelib install hxjava)
+haxe -cp src -main Main --jvm bin/peote-server.jar && java -jar bin/peote-server.jar peote-server.conf
 ```
 
 ## Target support
@@ -89,8 +95,8 @@ was verified in this repo, not assumed):
 | **HashLink** | ✅ runs | full suite in CI (core runtime only — the pure-Haxe SHA-1 avoids `fmt.hdll`) |
 | **C++** (hxcpp) | ✅ runs | full suite in CI; native binary |
 | **Python** | ✅ runs | full suite in CI |
-| **PHP** | ✅ runs | full suite in CI on **PHP 7.4 and 8.3** (needs the `sockets` + `mbstring` extensions). Haxe's own `sys/net/Socket.select` is broken here — it returns null entries after `accept` (and crashes in `spl_object_id` on PHP 8) — so the reactor calls `socket_select` itself (see `Server.selectReadable`) |
-| **JVM / Java** | ❌ | `sys.net.Socket.select` **and** `setBlocking` throw `NotImplementedException` (both Haxe 4.3 and the 5.0 nightly) |
+| **PHP** | ✅ runs | full suite in CI on **PHP 7.4 and 8.3** (needs the `sockets` + `mbstring` extensions). Haxe's own `sys/net/Socket.select` is broken here — it returns null entries after `accept` (and crashes in `spl_object_id` on PHP 8) — so `NetSocket` calls `socket_select` itself |
+| **JVM / Java** | ✅ runs | full suite in CI. Its `sys.net.Socket.select` / `setBlocking` throw `NotImplementedException` (4.3 and the 5.0 nightly), so `NetSocket` uses a `java.nio` (`Selector` + channels) backend instead |
 | **C#** (hxcs) | ⚠️ | works only with a *blocking-socket* reactor: .NET forbids the `NetworkStream` that `accept()` builds on a non-blocking socket. The current reactor is non-blocking (for write backpressure), so C# isn't wired up — a blocking variant would add it |
 | **Lua** | ❌ | compiles and binds a real listening port (needs `-D lua_ver=5.4` and the `luasocket` / `lrexlib-pcre2` / `bit32` rocks), but Haxe's Lua `sys/net/Socket.select` returns freshly-wrapped Socket objects whose underlying handle isn't recoverable, so ready sockets can't be matched back to connections |
 | **Go** (hx2go) | ❌ | experimental; `sys.net.Socket` `bind`/`listen`/`accept`/`select` are `TODO` stubs, so no real socket opens (the code still compiles + builds a Go binary — a compile-only CI job, allowed to fail, covers that) |
@@ -123,13 +129,14 @@ haxe build.hxml && node test/harness.js   # integration: real TCP + WebSocket cl
 ```
 
 The integration harness launches the Neko build by default; point it at any other
-target's build with `SERVER_CMD` / `SERVER_ARGS` (CI runs it against all four):
+target's build with `SERVER_CMD` / `SERVER_ARGS` (CI runs it against every target):
 
 ```bash
 SERVER_CMD=python3      SERVER_ARGS=bin/peote-server.py node test/harness.js
 SERVER_CMD=hl           SERVER_ARGS=bin/peote-server.hl node test/harness.js
 SERVER_CMD=bin/cpp/Main SERVER_ARGS=  node test/harness.js
 SERVER_CMD=php          SERVER_ARGS=bin/php/index.php node test/harness.js
+SERVER_CMD=java         SERVER_ARGS="-jar bin/peote-server.jar" node test/harness.js
 ```
 
 The unit tests cover the routing model (create/connect/disconnect/broadcast,

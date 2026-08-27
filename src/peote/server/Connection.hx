@@ -1,7 +1,6 @@
 package peote.server;
 
 import haxe.io.Bytes;
-import sys.net.Socket;
 import peote.server.Joints.UserIn;
 
 enum abstract ConnState(Int) {
@@ -22,7 +21,7 @@ enum abstract ConnState(Int) {
 */
 class Connection {
 	public var id:Int; // session id == user id in the joints model
-	public var socket:Socket;
+	public var socket:NetSocket;
 	public var addr:String;
 	public var port:Int;
 	public var closed:Bool = false;
@@ -56,7 +55,7 @@ class Connection {
 
 	var server:Server;
 
-	public function new(server:Server, id:Int, socket:Socket, addr:String, port:Int) {
+	public function new(server:Server, id:Int, socket:NetSocket, addr:String, port:Int) {
 		this.server = server;
 		this.id = id;
 		this.socket = socket;

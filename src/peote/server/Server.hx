@@ -3,8 +3,6 @@ package peote.server;
 import haxe.io.Bytes;
 import haxe.io.Eof;
 import haxe.io.Error;
-import sys.net.Socket;
-import sys.net.Host;
 
 /**
 	The server reactor — a port of `Peote/Server.pm` plus the socket/session
@@ -26,13 +24,13 @@ class Server {
 	public var logger:Logger;
 	public var joints:Joints;
 
-	var listener:Socket;
+	var listener:NetSocket;
 	var conns:Map<Int, Connection> = new Map();
 	var ipcount:Map<Int, String> = new Map(); // connection id -> client address
 	// socket -> connection. Kept here rather than on Socket.custom because that field
 	// is public on some targets but private on others (e.g. Lua); an ObjectMap works
 	// everywhere and by identity.
-	var socketConn:Map<Socket, Connection> = new Map();
+	var socketConn:Map<NetSocket, Connection> = new Map();
 	var nextId:Int = 1;
 	var running:Bool = false;
 
@@ -49,17 +47,8 @@ class Server {
 		var addr = config.get("address");
 		var port = config.getInt("port");
 
-		listener = new Socket();
-		// Match the original's `Reuse => 'yes'`: allow re-binding a port still in
-		// TIME_WAIT after a restart. The neko/hxcpp/hl socket layers set SO_REUSEADDR
-		// in bind() already; Haxe's Python and PHP targets do not, so set it here.
-		#if python
-		@:privateAccess (cast listener.__s : python.lib.socket.Socket)
-			.setsockopt(python.lib.Socket.SOL_SOCKET, python.lib.Socket.SO_REUSEADDR, true);
-		#elseif php
-		php.Global.socket_set_option(@:privateAccess listener.__s, php.Const.SOL_SOCKET, (php.Syntax.code("SO_REUSEADDR") : Int), 1);
-		#end
-		listener.bind(new Host(addr), port);
+		listener = new NetSocket();
+		listener.bind(addr, port); // NetSocket.bind sets SO_REUSEADDR where the target's std doesn't
 		listener.listen(1024);
 		// NOTE (C# / hxcs): this is why the C# target can't currently host the server.
 		// hxcs's accept() constructs a .NET NetworkStream, which .NET forbids on a
@@ -72,8 +61,8 @@ class Server {
 		running = true;
 
 		while (running) {
-			var readSet:Array<Socket> = [listener];
-			var writeSet:Array<Socket> = [];
+			var readSet:Array<NetSocket> = [listener];
+			var writeSet:Array<NetSocket> = [];
 			for (c in conns) {
 				if (c.closed) continue;
 				readSet.push(c.socket);
@@ -81,9 +70,9 @@ class Server {
 			}
 
 			var timeout = computeTimeout();
-			var ready:Array<Socket>;
+			var ready:Array<NetSocket>;
 			try {
-				ready = selectReadable(readSet, writeSet, timeout);
+				ready = NetSocket.select(readSet, writeSet, timeout);
 			} catch (e:Dynamic) {
 				continue; // a socket dropped between building the set and select; rebuild
 			}
@@ -102,47 +91,8 @@ class Server {
 		}
 	}
 
-	// Return the read-ready sockets. Everywhere except PHP this is a thin wrapper
-	// over Socket.select. On PHP the stdlib Socket.select maps its results back
-	// through a resource->object table that breaks after accept() (it returns null
-	// entries, and on PHP 8 crashes in spl_object_id), so we call socket_select
-	// directly — raw resource ids are stable (verified on PHP 7.4 and 8).
-	static function selectReadable(read:Array<Socket>, write:Array<Socket>, timeout:Null<Float>):Array<Socket> {
-		#if php
-		var map = new Map<Int, Socket>();
-		var rawRead = new php.NativeIndexedArray<php.Resource>();
-		for (s in read) {
-			var r:php.Resource = @:privateAccess s.__s;
-			map.set(phpSocketId(r), s);
-			rawRead.push(r);
-		}
-		var rawWrite = new php.NativeIndexedArray<php.Resource>();
-		for (s in write) rawWrite.push(@:privateAccess s.__s);
-		var rawOther = new php.NativeIndexedArray<php.Resource>();
-		var sec:Null<Int> = timeout == null ? null : Std.int(timeout);
-		var usec:Int = timeout == null ? 0 : Std.int((timeout % 1) * 1000000);
-		php.Global.socket_select(rawRead, rawWrite, rawOther, sec, usec);
-		var out:Array<Socket> = [];
-		php.Syntax.foreach(rawRead, function(k:Int, r:php.Resource) {
-			var s = map.get(phpSocketId(r));
-			if (s != null) out.push(s);
-		});
-		return out;
-		#else
-		return Socket.select(read, write, [], timeout).read;
-		#end
-	}
-
-	#if php
-	// Stable id for a socket, matching how the PHP sockets extension represents them:
-	// resources on PHP 7 (`(int)`), objects on PHP 8+ (`spl_object_id`).
-	static inline function phpSocketId(r:php.Resource):Int {
-		return (php.Syntax.code("PHP_VERSION_ID") : Int) < 80000 ? php.Syntax.int(r) : php.Global.spl_object_id(cast r);
-	}
-	#end
-
 	function acceptNew():Void {
-		var sock:Socket;
+		var sock:NetSocket;
 		try {
 			sock = listener.accept();
 		} catch (e:Dynamic) {
@@ -153,7 +103,7 @@ class Server {
 		var port:Int;
 		try {
 			var peer = sock.peer();
-			addr = peer.host.toString();
+			addr = peer.host;
 			port = peer.port;
 		} catch (e:Dynamic) {
 			addr = "?";
@@ -187,7 +137,7 @@ class Server {
 		var tmp = Bytes.alloc(65536);
 		var n = 0;
 		try {
-			n = conn.socket.input.readBytes(tmp, 0, tmp.length);
+			n = conn.socket.readBytes(tmp, 0, tmp.length);
 		} catch (e:Eof) {
 			disconnectClient(conn);
 			return;
@@ -221,7 +171,7 @@ class Server {
 
 	function flushOut(conn:Connection):Void {
 		try {
-			var n = conn.socket.output.writeBytes(conn.outBuf, 0, conn.outBuf.length);
+			var n = conn.socket.writeBytes(conn.outBuf, 0, conn.outBuf.length);
 			if (n >= conn.outBuf.length) conn.outBuf = Bin.EMPTY;
 			else conn.outBuf = conn.outBuf.sub(n, conn.outBuf.length - n);
 		} catch (e:Error) {
