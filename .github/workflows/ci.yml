@@ -14,46 +14,79 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Test (Haxe ${{ matrix.haxe }})
+  # Compile + unit tests across the supported Haxe versions.
+  unit:
+    name: Unit (Haxe ${{ matrix.haxe }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # Both versions are verified to build and pass the full suite.
         haxe: ["4.2.5", "4.3.7"]
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
+      - uses: actions/checkout@v4
       - name: Set up Haxe + Neko
         uses: krdlab/setup-haxe@v1
         with:
           haxe-version: ${{ matrix.haxe }}
+      - run: haxe --version
+      - name: Unit tests (Joints, WebSocket codec, Config)
+        run: haxe test.hxml
+      - name: Build server (Neko)
+        run: haxe build.hxml
 
+  # Build each runtime target and run the FULL integration suite against it.
+  integration:
+    name: Integration (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: neko,   server_cmd: neko,        server_args: bin/peote-server.n }
+          - { target: python, server_cmd: python3,     server_args: bin/peote-server.py }
+          - { target: cpp,    server_cmd: bin/cpp/Main, server_args: "" }
+          - { target: hl,     server_cmd: hl,          server_args: bin/peote-server.hl }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Haxe + Neko
+        uses: krdlab/setup-haxe@v1
+        with:
+          haxe-version: 4.3.7
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "20"
 
-      - name: Versions
+      # --- per-target toolchain ---
+      - name: Install hxcpp
+        if: matrix.target == 'cpp'
+        run: haxelib install hxcpp --quiet --always
+
+      - name: Build & install HashLink core runtime
+        if: matrix.target == 'hl'
         run: |
-          haxe --version
-          neko -version
-          node --version
+          sudo apt-get update
+          sudo apt-get install -y build-essential libpcre2-dev zlib1g-dev libuv1-dev
+          git clone --depth 1 --branch 1.16 https://github.com/HaxeFoundation/hashlink /tmp/hashlink
+          make -C /tmp/hashlink hl          # core only — the pure-Haxe SHA-1 means no fmt.hdll
+          sudo cp /tmp/hashlink/hl /usr/local/bin/
+          sudo cp /tmp/hashlink/libhl.so /usr/local/lib/
+          sudo ldconfig
+          hl --version
 
-      - name: Unit tests (Joints, WebSocket codec, Config)
-        run: haxe test.hxml
+      # --- build the target ---
+      - name: Build (${{ matrix.target }})
+        run: |
+          case "${{ matrix.target }}" in
+            neko)   haxe build.hxml ;;
+            python) haxe -cp src -main Main -python bin/peote-server.py ;;
+            cpp)    haxe -cp src -main Main -cpp bin/cpp ;;
+            hl)     haxe -cp src -main Main -hl bin/peote-server.hl ;;
+          esac
 
-      - name: Build server (Neko)
-        run: haxe build.hxml
-
-      - name: Integration tests (TCP + WebSocket)
+      # --- run the full suite against this target ---
+      - name: Integration suite (${{ matrix.target }})
         run: node test/harness.js
-
-      - name: Cross-target compile check (Python)
-        run: haxe -cp src -main Main -python bin/peote-server.py
-
-      - name: Cross-target compile check (HashLink)
-        run: haxe -cp src -main Main -hl bin/peote-server.hl
+        env:
+          SERVER_CMD: ${{ matrix.server_cmd }}
+          SERVER_ARGS: ${{ matrix.server_args }}

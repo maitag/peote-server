@@ -5,6 +5,7 @@ import peote.server.Config;
 import peote.server.Logger;
 import peote.server.Joints;
 import peote.server.WebSocket;
+import peote.server.Sha1;
 
 /**
 	On-target unit tests for the pieces that don't need a live socket: the joints
@@ -56,6 +57,7 @@ class TestUnit {
 	}
 
 	static function main() {
+		testSha1();
 		testJoints();
 		testJointsLimits();
 		testWebSocketCodec();
@@ -64,6 +66,20 @@ class TestUnit {
 
 		Sys.println("\n" + (failed == 0 ? "ALL UNIT TESTS PASSED (" + passed + ")" : failed + " FAILED, " + passed + " passed"));
 		Sys.exit(failed == 0 ? 0 : 1);
+	}
+
+	// ------------------------------------------------------------------ SHA-1
+	static function testSha1() {
+		sec("Sha1: known-answer vectors (RFC 3174 / NIST)");
+		eqStr("SHA1('')", Sha1.make(Bytes.ofString("")).toHex(), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+		eqStr("SHA1('abc')", Sha1.make(Bytes.ofString("abc")).toHex(), "a9993e364706816aba3e25717850c26c9cd0d89d");
+		eqStr("SHA1('abc...' 448-bit)", Sha1.make(Bytes.ofString("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")).toHex(),
+			"84983e441c3bd26ebaae4aa1f95129e5e54670f1");
+		eqStr("SHA1('The quick brown fox...')", Sha1.make(Bytes.ofString("The quick brown fox jumps over the lazy dog")).toHex(),
+			"2fd4e1c67a2d28fced849ee1bb76e7391b93eb12");
+		// a message that crosses the 64-byte block boundary
+		eqStr("SHA1(64 'a')", Sha1.make(Bytes.ofString("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toHex(),
+			"0098ba824b5c16427bd7a1122a5a442a25ec644d");
 	}
 
 	// ---------------------------------------------------------------- Joints

@@ -2,8 +2,9 @@ package peote.server;
 
 import haxe.io.Bytes;
 import haxe.io.BytesBuffer;
-import haxe.crypto.Sha1;
 import haxe.crypto.Base64;
+// peote.server.Sha1 (same package) — a pure-Haxe SHA-1, so the handshake needs no
+// native crypto (notably HashLink's fmt.hdll).
 
 typedef HandshakeResult = {
 	response:Bytes, // the HTTP 101 response to send back

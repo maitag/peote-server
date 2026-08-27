@@ -46,6 +46,13 @@ class Server {
 		var port = config.getInt("port");
 
 		listener = new Socket();
+		// Match the original's `Reuse => 'yes'`: allow re-binding a port still in
+		// TIME_WAIT after a restart. The neko/hxcpp/hl socket layers set SO_REUSEADDR
+		// in bind() already; Haxe's Python target does not, so set it explicitly there.
+		#if python
+		@:privateAccess (cast listener.__s : python.lib.socket.Socket)
+			.setsockopt(python.lib.Socket.SOL_SOCKET, python.lib.Socket.SO_REUSEADDR, true);
+		#end
 		listener.bind(new Host(addr), port);
 		listener.listen(1024);
 		listener.setBlocking(false);

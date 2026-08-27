@@ -15,6 +15,19 @@ const crypto = require('crypto');
 const path = require('path');
 
 const PORT = 7681;
+
+// Which server build to launch. Defaults to the Neko build; override to run the
+// same suite against another target, e.g.:
+//   SERVER_CMD=python3 SERVER_ARGS=bin/peote-server.py node test/harness.js
+//   SERVER_CMD=hl      SERVER_ARGS=bin/peote-server.hl node test/harness.js
+//   SERVER_CMD=bin/cpp/Main SERVER_ARGS= node test/harness.js
+const SERVER_CMD = process.env.SERVER_CMD || 'neko';
+const SERVER_ARGS = process.env.SERVER_ARGS !== undefined
+  ? (process.env.SERVER_ARGS ? process.env.SERVER_ARGS.split(' ') : [])
+  : ['bin/peote-server.n'];
+function spawnServer(configPath) {
+  return cp.spawn(SERVER_CMD, [...SERVER_ARGS, configPath], { cwd: ROOT });
+}
 const HOST = 'localhost';
 const ROOT = path.resolve(__dirname, '..');
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
@@ -467,7 +480,7 @@ async function echoStressScenario() {
 
 async function maxConnScenario() {
   console.log('\n== connection limit (max_connections_per_ip = 2) ==');
-  const srv = cp.spawn('neko', ['bin/peote-server.n', 'test/maxconn.conf'], { cwd: ROOT });
+  const srv = spawnServer('test/maxconn.conf');
   srv.stderr.on('data', (d) => process.stdout.write('  [maxsrv-err] ' + d));
   await sleep(600);
   try {
@@ -513,7 +526,7 @@ async function wsHandshakeSmoke() {
 }
 
 async function main() {
-  const server = cp.spawn('neko', ['bin/peote-server.n', 'test/test.conf'], { cwd: ROOT });
+  const server = spawnServer('test/test.conf');
   server.stderr.on('data', (d) => process.stdout.write('  [srv-err] ' + d));
   await sleep(600);
 

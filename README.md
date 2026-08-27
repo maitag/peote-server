@@ -13,8 +13,10 @@ share one server and can talk to each other through the same joint.
 
 ## Design
 
-- **Cross-target `sys.net.*`** — one source, compiles to hxcpp (native binary),
-  HashLink, Neko, Java/JVM or Python. No external haxelib dependencies.
+- **Cross-target `sys.net.*`** — one source runs on **Neko, HashLink, hxcpp
+  (native binary) and Python**; the full integration suite passes on all four in CI.
+  No external haxelib dependencies. (The Haxe/JVM target is *not* supported: its
+  `sys.net.Socket.setBlocking` is unimplemented, and the select reactor needs it.)
 - **Single-threaded `Socket.select()` reactor** — reproduces the original's
   single-threaded event model. This is deliberate: the joints routing tables are
   shared mutable state mutated without locks, so a single-threaded reactor keeps
@@ -64,10 +66,15 @@ listen on all interfaces rather than localhost, set `address = 0.0.0.0`.
 
 ### Other targets (same source)
 
+Each is built the same way and runs the full test suite in CI:
+
 ```bash
-haxe -cp src -main Main -python bin/peote-server.py   # python3 bin/peote-server.py
-haxe -cp src -main Main -hl bin/peote-server.hl        # HashLink
-haxe -cp src -main Main -cpp bin/cpp                    # native (needs: haxelib install hxcpp)
+# Python
+haxe -cp src -main Main -python bin/peote-server.py && python3 bin/peote-server.py peote-server.conf
+# HashLink (needs the `hl` runtime)
+haxe -cp src -main Main -hl bin/peote-server.hl && hl bin/peote-server.hl peote-server.conf
+# C++ native binary (needs: haxelib install hxcpp)
+haxe -cp src -main Main -cpp bin/cpp && ./bin/cpp/Main peote-server.conf
 ```
 
 ## Use as a library
@@ -95,6 +102,15 @@ Two layers, both runnable from the repo root:
 ```bash
 haxe test.hxml           # unit tests: Joints model, WebSocket codec, Config (on-target, via --interp)
 haxe build.hxml && node test/harness.js   # integration: real TCP + WebSocket clients against the Neko build
+```
+
+The integration harness launches the Neko build by default; point it at any other
+target's build with `SERVER_CMD` / `SERVER_ARGS` (CI runs it against all four):
+
+```bash
+SERVER_CMD=python3      SERVER_ARGS=bin/peote-server.py node test/harness.js
+SERVER_CMD=hl           SERVER_ARGS=bin/peote-server.hl node test/harness.js
+SERVER_CMD=bin/cpp/Main SERVER_ARGS=  node test/harness.js
 ```
 
 The unit tests cover the routing model (create/connect/disconnect/broadcast,
