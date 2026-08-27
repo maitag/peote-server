@@ -144,7 +144,15 @@ class Server {
 				disconnectClient(conn);
 				return;
 			}
-			conn.feed(tmp.sub(0, n));
+			// Parsing one connection's bytes must never take down the server: a bug
+			// or malformed input drops only that client.
+			try {
+				conn.feed(tmp.sub(0, n));
+			} catch (e:Dynamic) {
+				logger.log('[${conn.id}] Client ${conn.addr}:${conn.port} input error: $e\n', "ERROR");
+				disconnectClient(conn);
+				return;
+			}
 			if (conn.closed) return;
 		}
 	}

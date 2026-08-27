@@ -1,7 +1,6 @@
 package peote.server;
 
 import haxe.io.Bytes;
-import haxe.io.BytesBuffer;
 import sys.net.Socket;
 import peote.server.Joints.UserIn;
 
@@ -41,7 +40,7 @@ class Connection {
 	// handshake / websocket framing buffers
 	var handshakeBuf:Bytes = Bin.EMPTY;
 	var wsBuf:Bytes = Bin.EMPTY;
-	var wsFragment:BytesBuffer = new BytesBuffer();
+	var wsFragment:Bytes = Bin.EMPTY; // payload of a WS message still being reassembled
 
 	// ---- joint protocol parser state (the Perl $heap fields) ----
 	var inputLeft:Bytes = Bin.EMPTY;
@@ -121,6 +120,7 @@ class Connection {
 	function decodeWebSocket():Void {
 		var r = WebSocket.decode(wsBuf, wsFragment);
 		wsBuf = r.rest;
+		wsFragment = r.frag;
 		for (p in r.pongs) appendOut(WebSocket.encodePong(p));
 		for (m in r.messages) if (m.length > 0) parseJointInput(m);
 		if (r.close) server.disconnectClient(this);

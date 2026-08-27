@@ -1,0 +1,7 @@
+# Run the on-target unit tests (Joints model, WebSocket codec, Config parsing).
+#   haxe test.hxml
+# The socket-level integration suite is separate:  node test/harness.js
+-cp src
+-cp test
+-main TestUnit
+--interp

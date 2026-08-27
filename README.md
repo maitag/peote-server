@@ -1,38 +1,142 @@
 # peote-server
-perl5 tcp-server just with joint-protocol  
 
-This [TCP](https://en.wikipedia.org/wiki/Transmission_Control_Protocol) [Socket](https://upload.wikimedia.org/wikipedia/commons/thumb/3/3e/BLW_Pair_of_socks.jpg/320px-BLW_Pair_of_socks.jpg) Server together with [PeoteNet](https://github.com/maitag/peote-net) helps me  
-to do crossplatform networkcoding with haxe.  
+A cross-platform TCP + WebSocket relay server speaking the
+[peote-net](https://github.com/maitag/peote-net) **"joints"** protocol, written in
+Haxe. It relays data between many clients with only `<= 2` bytes of overhead per
+packet: up to 128 joints (open channels) per user and up to 256 users per joint.
 
-It is based on a simple Protocol called "joints" that did fast redirection of of Data
-between many clients (only <=2 Bytes overhead each tcp-packet).  
+Raw TCP clients and WebSocket clients are both served on the same port,
+auto-detected per connection — so native peote-net clients and browser/JS clients
+share one server and can talk to each other through the same joint.
 
-(Todo: scheme picture hier)  
+> This is a Haxe port of the original Perl 5 / POE `peote-server`. The Perl sources
+> are preserved in this repository's git history.
 
-Up to 128 joints (open channels per user) will be handled with max. 255 users per joint.  
+## Design
 
+- **Cross-target `sys.net.*`** — one source, compiles to hxcpp (native binary),
+  HashLink, Neko, Java/JVM or Python. No external haxelib dependencies.
+- **Single-threaded `Socket.select()` reactor** — reproduces the original's
+  single-threaded event model. This is deliberate: the joints routing tables are
+  shared mutable state mutated without locks, so a single-threaded reactor keeps
+  that invariant and avoids data races a thread-per-connection design would add.
+- **WebSocket support is hand-rolled** with only the Haxe standard library
+  (`haxe.crypto.Sha1` + `Base64` for the handshake, byte ops for the frame codec).
+- **Hardened** — a parse error or malformed input drops only the offending
+  connection; it can never take down the server.
 
-## Perl 5 Environment
-On Linux everything should run out of the box (`apt install perl5 libpoe-perl && cpan Protocol::WebSocket`),
-for Windows i recommend to use [strawberryperl](http://strawberryperl.com/).  
+## Source layout
 
+```
+haxelib.json          library metadata
+build.hxml            build the server (Neko by default)
+test.hxml             run the unit tests
+peote-server.conf     sample / default config
+src/
+  Main.hx             entry point
+  peote/server/
+    Server.hx         the select() reactor: listen/accept, I/O, timers, teardown
+    Connection.hx     per-connection state + the joint-protocol byte parser
+    Joints.hx         the routing model (users, joints, connect/disconnect/broadcast)
+    WebSocket.hx      server handshake + binary frame decode/encode
+    Config.hx         config-file parsing + defaults
+    Logger.hx         logging (file / STDOUT, ACCESS / ERROR types)
+    Bin.hx            small haxe.io.Bytes helpers
+test/
+  TestUnit.hx         on-target unit tests (Joints, WebSocket codec, Config)
+  harness.js          socket-level integration tests (Node, no deps)
+  test.conf, maxconn.conf   test fixtures
+```
 
-### Perlmodule dependencies
-- [POE](http://search.cpan.org/~rcaputo/POE-1.367/lib/POE.pm) - ( http://poe.perl.org/ )
-- [Protocol::WebSocket](http://search.cpan.org/~vti/Protocol-WebSocket/lib/Protocol/WebSocket.pm)  
+## Requirements
 
+Haxe 4.x. For the default Neko build, the Neko VM (e.g. `apt install haxe neko`).
 
-### Start the Server
-Inside the `peote-server.conf` file you can configure ports, max connections per ip, logging and more.
-To run the server start it by: `perl -I. peote-server.pl`  
- 
- 
-## To run it by Docker
-Please look at ohmruns [`lepew`](https://github.com/ohmrun/lepew) for a configured container-image.
+## Build & run
 
+```bash
+haxe build.hxml                        # -> bin/peote-server.n (Neko)
+neko bin/peote-server.n [config-path]  # default config: ./peote-server.conf
+```
 
-## TODO:
-- more test-clients & debugging
-- damonizing (linux)
-- hardening (iptables)
-- standalone packages (par)
+The config file format is unchanged from the original (see `peote-server.conf`).
+If no path is given it looks for `peote-server.conf` in the working directory. To
+listen on all interfaces rather than localhost, set `address = 0.0.0.0`.
+
+### Other targets (same source)
+
+```bash
+haxe -cp src -main Main -python bin/peote-server.py   # python3 bin/peote-server.py
+haxe -cp src -main Main -hl bin/peote-server.hl        # HashLink
+haxe -cp src -main Main -cpp bin/cpp                    # native (needs: haxelib install hxcpp)
+```
+
+## Use as a library
+
+Add it as a dependency (`haxelib dev peote-server .`, or install) and use the
+classes directly — e.g. embed the server, or reuse the joints model / protocol:
+
+```haxe
+import peote.server.Config;
+import peote.server.Logger;
+import peote.server.Server;
+
+var config = Config.read("peote-server.conf");
+var server = new Server(config, new Logger(config));
+server.run(); // blocks in the select() reactor
+```
+
+`peote.server.Joints` (the routing model) and `peote.server.WebSocket` (the frame
+codec) are usable standalone and have no socket dependency.
+
+## Tests
+
+Two layers, both runnable from the repo root:
+
+```bash
+haxe test.hxml           # unit tests: Joints model, WebSocket codec, Config (on-target, via --interp)
+haxe build.hxml && node test/harness.js   # integration: real TCP + WebSocket clients against the Neko build
+```
+
+The unit tests cover the routing model (create/connect/disconnect/broadcast,
+slot reuse, and the 128-joint / 256-user capacity limits), the WebSocket frame
+codec (mask/unmask, fragmentation, ping/pong/close, the RFC 6455 handshake vector)
+and config parsing. The integration suite drives the full joint protocol end to
+end — create / enter / member↔owner relay / broadcast (with and without
+exclusion) / leave / delete / keep-alive — plus fragmentation, coalescing, a
+200-byte big chunk, malformed-input robustness, disconnect notifications, joint
+isolation, the connection-per-ip limit, and WebSocket relay (ws↔ws and raw↔ws).
+
+## The joints protocol (wire format)
+
+All integers are single unsigned bytes unless noted.
+
+**Chunk header** (client→server and server→client data):
+- first byte `size`:
+  - `2..127` → small chunk of `size` bytes,
+  - `>=128` → big chunk, next byte `size2`; length = `(size-128)*256 + size2`,
+  - `0` → **control command** follows (next byte is the command),
+  - `1` → **broadcast** follows (next byte is the broadcast mode), then a normal chunk.
+
+**Data chunk body** begins with `joint_nr`:
+- `joint_nr < 128` — a member sending to the joint owner. Relayed to the owner as
+  `[joint_nr_OWN + 128][user_nr_IN][data]`.
+- `joint_nr >= 128` — the owner sending. Next byte is `reciever_nr` (normal) or, in
+  broadcast mode 0, `exclude_reciever_nr`. Relayed to each member as
+  `[joint_nr_IN][data]`.
+
+**Control commands** (client→server): `[0][command][command_nr][size][payload]`
+- `0` create joint (payload = joint id), `1` enter joint (payload = joint id),
+  `2` leave joint (payload = `joint_nr_IN`), `3` delete joint (payload = `joint_nr_OWN`).
+- Response echoes the client's `command_nr`: `[command_nr][0][joint_nr]` on success,
+  `[command_nr][1][error_code]` on failure.
+
+**Server notifications** (server→client command chunks, first payload byte is the
+server command): `0` a user connected `[0,0,joint_nr_OWN,user_nr]`, `1` a user left
+`[0,1,joint_nr_OWN,user_nr,reason]`, `2` a joint is gone `[0,2,joint_nr_IN,reason]`
+(`reason` 0 = explicit delete/leave, 1 = a disconnect). Keep-alive is `[0,255,0,0]`,
+pushed after 5s of send-idle to a client.
+
+## License
+
+GPL v3 — see `LICENSE`.

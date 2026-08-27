@@ -14,7 +14,8 @@ typedef DecodeResult = {
 	messages:Array<Bytes>, // complete application messages (binary/text, reassembled)
 	pongs:Array<Bytes>, // pong payloads to send in reply to received pings
 	close:Bool, // a close frame was received
-	rest:Bytes // undecoded trailing bytes (incomplete frame)
+	rest:Bytes, // undecoded trailing bytes (incomplete frame)
+	frag:Bytes // payload of a message still being reassembled (feed back next call)
 };
 
 /**
@@ -61,14 +62,18 @@ class WebSocket {
 	}
 
 	/**
-		Decode as many complete frames as `buf` holds. `fragment` accumulates the
-		payload of a message split across several frames; pass in (and keep) the
-		same buffer across calls for a given connection.
+		Decode as many complete frames as `buf` holds. `fragIn` carries the payload
+		of a message split across several frames (empty on the first call); pass the
+		returned `frag` back in on the next call for the same connection.
+
+		A plain `Bytes` accumulator is used deliberately: reusing a `BytesBuffer`
+		across calls is unsafe because `getBytes()` consumes it.
 	*/
-	public static function decode(buf:Bytes, fragment:BytesBuffer):DecodeResult {
+	public static function decode(buf:Bytes, fragIn:Bytes):DecodeResult {
 		var messages:Array<Bytes> = [];
 		var pongs:Array<Bytes> = [];
 		var close = false;
+		var frag:Bytes = (fragIn != null) ? fragIn : Bin.EMPTY;
 		var pos = 0;
 		var len = buf.length;
 
@@ -111,10 +116,10 @@ class WebSocket {
 
 			switch (opcode) {
 				case 0x0, 0x1, 0x2: // continuation / text / binary
-					fragment.addBytes(payload, 0, payload.length);
+					frag = (frag.length == 0) ? payload : Bin.concat(frag, payload);
 					if (fin) {
-						messages.push(fragment.getBytes());
-						fragment = new BytesBuffer();
+						messages.push(frag);
+						frag = Bin.EMPTY;
 					}
 				case 0x8: // close
 					close = true;
@@ -126,7 +131,7 @@ class WebSocket {
 		}
 
 		var rest = (pos < len) ? buf.sub(pos, len - pos) : Bin.EMPTY;
-		return {messages: messages, pongs: pongs, close: close, rest: rest};
+		return {messages: messages, pongs: pongs, close: close, rest: rest, frag: frag};
 	}
 
 	/** Encode an unmasked server->client binary frame. */
