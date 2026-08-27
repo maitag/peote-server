@@ -48,13 +48,20 @@ class Server {
 		listener = new Socket();
 		// Match the original's `Reuse => 'yes'`: allow re-binding a port still in
 		// TIME_WAIT after a restart. The neko/hxcpp/hl socket layers set SO_REUSEADDR
-		// in bind() already; Haxe's Python target does not, so set it explicitly there.
+		// in bind() already; Haxe's Python and PHP targets do not, so set it here.
 		#if python
 		@:privateAccess (cast listener.__s : python.lib.socket.Socket)
 			.setsockopt(python.lib.Socket.SOL_SOCKET, python.lib.Socket.SO_REUSEADDR, true);
+		#elseif php
+		php.Global.socket_set_option(@:privateAccess listener.__s, php.Const.SOL_SOCKET, (php.Syntax.code("SO_REUSEADDR") : Int), 1);
 		#end
 		listener.bind(new Host(addr), port);
 		listener.listen(1024);
+		// NOTE (C# / hxcs): this is why the C# target can't currently host the server.
+		// hxcs's accept() constructs a .NET NetworkStream, which .NET forbids on a
+		// non-blocking socket (accepted sockets inherit the listener's blocking mode).
+		// A blocking-socket reactor variant would run on C#, but that trades away the
+		// non-blocking write backpressure below — so the API is left unchanged here.
 		listener.setBlocking(false);
 		listener.custom = null; // sentinel: the listening socket
 
@@ -71,14 +78,15 @@ class Server {
 			}
 
 			var timeout = computeTimeout();
-			var sel;
+			var ready:Array<Socket>;
 			try {
-				sel = Socket.select(readSet, writeSet, [], timeout);
+				ready = selectReadable(readSet, writeSet, timeout);
 			} catch (e:Dynamic) {
 				continue; // a socket dropped between building the set and select; rebuild
 			}
 
-			for (s in sel.read) {
+			for (s in ready) {
+				if (s == null) continue; // defensive
 				if (s == listener) acceptNew();
 				else {
 					var c:Connection = s.custom;
@@ -90,6 +98,45 @@ class Server {
 			flushAll();
 		}
 	}
+
+	// Return the read-ready sockets. Everywhere except PHP this is a thin wrapper
+	// over Socket.select. On PHP the stdlib Socket.select maps its results back
+	// through a resource->object table that breaks after accept() (it returns null
+	// entries, and on PHP 8 crashes in spl_object_id), so we call socket_select
+	// directly — raw resource ids are stable (verified on PHP 7.4 and 8).
+	static function selectReadable(read:Array<Socket>, write:Array<Socket>, timeout:Null<Float>):Array<Socket> {
+		#if php
+		var map = new Map<Int, Socket>();
+		var rawRead = new php.NativeIndexedArray<php.Resource>();
+		for (s in read) {
+			var r:php.Resource = @:privateAccess s.__s;
+			map.set(phpSocketId(r), s);
+			rawRead.push(r);
+		}
+		var rawWrite = new php.NativeIndexedArray<php.Resource>();
+		for (s in write) rawWrite.push(@:privateAccess s.__s);
+		var rawOther = new php.NativeIndexedArray<php.Resource>();
+		var sec:Null<Int> = timeout == null ? null : Std.int(timeout);
+		var usec:Int = timeout == null ? 0 : Std.int((timeout % 1) * 1000000);
+		php.Global.socket_select(rawRead, rawWrite, rawOther, sec, usec);
+		var out:Array<Socket> = [];
+		php.Syntax.foreach(rawRead, function(k:Int, r:php.Resource) {
+			var s = map.get(phpSocketId(r));
+			if (s != null) out.push(s);
+		});
+		return out;
+		#else
+		return Socket.select(read, write, [], timeout).read;
+		#end
+	}
+
+	#if php
+	// Stable id for a socket, matching how the PHP sockets extension represents them:
+	// resources on PHP 7 (`(int)`), objects on PHP 8+ (`spl_object_id`).
+	static inline function phpSocketId(r:php.Resource):Int {
+		return (php.Syntax.code("PHP_VERSION_ID") : Int) < 80000 ? php.Syntax.int(r) : php.Global.spl_object_id(cast r);
+	}
+	#end
 
 	function acceptNew():Void {
 		var sock:Socket;
@@ -131,36 +178,35 @@ class Server {
 	}
 
 	function readFrom(conn:Connection):Void {
+		// One read per readiness event — select re-signals while data remains. This
+		// avoids relying on a non-blocking read throwing haxe.io.Error.Blocked once
+		// the socket drains (targets differ; PHP does not), keeping the path portable.
 		var tmp = Bytes.alloc(65536);
-		while (true) {
-			var n = 0;
-			try {
-				n = conn.socket.input.readBytes(tmp, 0, tmp.length);
-			} catch (e:Eof) {
-				disconnectClient(conn);
-				return;
-			} catch (e:Error) {
-				if (e == Error.Blocked) break; // drained all available data
-				disconnectClient(conn);
-				return;
-			} catch (e:Dynamic) {
-				disconnectClient(conn);
-				return;
-			}
-			if (n <= 0) {
-				disconnectClient(conn);
-				return;
-			}
-			// Parsing one connection's bytes must never take down the server: a bug
-			// or malformed input drops only that client.
-			try {
-				conn.feed(tmp.sub(0, n));
-			} catch (e:Dynamic) {
-				logger.log('[${conn.id}] Client ${conn.addr}:${conn.port} input error: $e\n', "ERROR");
-				disconnectClient(conn);
-				return;
-			}
-			if (conn.closed) return;
+		var n = 0;
+		try {
+			n = conn.socket.input.readBytes(tmp, 0, tmp.length);
+		} catch (e:Eof) {
+			disconnectClient(conn);
+			return;
+		} catch (e:Error) {
+			if (e == Error.Blocked) return; // spurious wakeup: nothing to read yet
+			disconnectClient(conn);
+			return;
+		} catch (e:Dynamic) {
+			disconnectClient(conn);
+			return;
+		}
+		if (n <= 0) {
+			disconnectClient(conn);
+			return;
+		}
+		// Parsing one connection's bytes must never take down the server: a bug or
+		// malformed input drops only that client.
+		try {
+			conn.feed(tmp.sub(0, n));
+		} catch (e:Dynamic) {
+			logger.log('[${conn.id}] Client ${conn.addr}:${conn.port} input error: $e\n', "ERROR");
+			disconnectClient(conn);
 		}
 	}
 

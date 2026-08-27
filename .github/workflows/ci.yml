@@ -15,7 +15,7 @@ concurrency:
 
 # The jobs below have no `needs:` between them, so they all run in parallel:
 #   - unit         x2  (Haxe 4.2.5, 4.3.7)
-#   - integration  x4  (neko, python, cpp, hl — every supported runtime target)
+#   - integration  x6  (neko, python, cpp, hl, php 7.4, php 8.3 — every supported target)
 #   - go-compile   x1  (experimental, allowed to fail)
 
 jobs:
@@ -52,6 +52,8 @@ jobs:
           - { target: python, server_cmd: python3,     server_args: bin/peote-server.py }
           - { target: cpp,    server_cmd: bin/cpp/Main, server_args: "" }
           - { target: hl,     server_cmd: hl,          server_args: bin/peote-server.hl }
+          - { target: php74,  php: "7.4", server_cmd: php, server_args: bin/php/index.php }
+          - { target: php83,  php: "8.3", server_cmd: php, server_args: bin/php/index.php }
     steps:
       - uses: actions/checkout@v4
       - name: Set up Haxe + Neko
@@ -67,6 +69,13 @@ jobs:
       - name: Install hxcpp
         if: matrix.target == 'cpp'
         run: haxelib install hxcpp --quiet --always
+
+      - name: Set up PHP
+        if: startsWith(matrix.target, 'php')
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: sockets, mbstring
 
       - name: Build & install HashLink core runtime
         if: matrix.target == 'hl'
@@ -84,10 +93,11 @@ jobs:
       - name: Build (${{ matrix.target }})
         run: |
           case "${{ matrix.target }}" in
-            neko)   haxe build.hxml ;;
-            python) haxe -cp src -main Main -python bin/peote-server.py ;;
-            cpp)    haxe -cp src -main Main -cpp bin/cpp ;;
-            hl)     haxe -cp src -main Main -hl bin/peote-server.hl ;;
+            neko)       haxe build.hxml ;;
+            python)     haxe -cp src -main Main -python bin/peote-server.py ;;
+            cpp)        haxe -cp src -main Main -cpp bin/cpp ;;
+            hl)         haxe -cp src -main Main -hl bin/peote-server.hl ;;
+            php74|php83) haxe -cp src -main Main -php bin/php ;;
           esac
 
       # --- run the full suite against this target ---

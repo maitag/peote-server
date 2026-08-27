@@ -25,6 +25,7 @@ const SERVER_CMD = process.env.SERVER_CMD || 'neko';
 const SERVER_ARGS = process.env.SERVER_ARGS !== undefined
   ? (process.env.SERVER_ARGS ? process.env.SERVER_ARGS.split(' ') : [])
   : ['bin/peote-server.n'];
+const STARTUP_MS = process.env.STARTUP_MS ? parseInt(process.env.STARTUP_MS,10) : 600;
 function spawnServer(configPath) {
   return cp.spawn(SERVER_CMD, [...SERVER_ARGS, configPath], { cwd: ROOT });
 }
@@ -482,7 +483,7 @@ async function maxConnScenario() {
   console.log('\n== connection limit (max_connections_per_ip = 2) ==');
   const srv = spawnServer('test/maxconn.conf');
   srv.stderr.on('data', (d) => process.stdout.write('  [maxsrv-err] ' + d));
-  await sleep(600);
+  await sleep(STARTUP_MS);
   try {
     const mk = () => new Promise((resolve) => {
       const s = net.connect(7683, HOST);
@@ -528,7 +529,7 @@ async function wsHandshakeSmoke() {
 async function main() {
   const server = spawnServer('test/test.conf');
   server.stderr.on('data', (d) => process.stdout.write('  [srv-err] ' + d));
-  await sleep(600);
+  await sleep(STARTUP_MS);
 
   try {
     await rawScenario();

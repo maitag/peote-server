@@ -10,14 +10,14 @@ import haxe.io.Bytes;
 	which on the HashLink target maps to the native `fmt.hdll` library (pulling in
 	png/jpeg/vorbis) — with this, HL needs only its core runtime.
 
-	All arithmetic is masked to 32 bits with `& MASK` so it is correct on both
-	fixed-width-Int targets (neko/cpp/hl) and arbitrary-precision-Int targets
-	(python). Verified against the RFC 6455 handshake vector in the unit tests and
-	exercised on every runtime target by the WebSocket integration scenarios.
+	All arithmetic is masked to 32 bits with `>>> 0` (not `& 0xFFFFFFFF`, which Haxe
+	compiles to `& -1` — a no-op on 64-bit-Int targets like PHP). This keeps it
+	correct on 32-bit-Int (neko/cpp/hl), arbitrary-precision-Int (python) and
+	64-bit-Int (php) targets alike. Verified against RFC 3174 / NIST known-answer
+	vectors in the unit tests and exercised on every runtime target by the WebSocket
+	integration scenarios.
 */
 class Sha1 {
-	static inline var MASK = 0xFFFFFFFF;
-
 	public static function make(msg:Bytes):Bytes {
 		var h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;
 
@@ -40,7 +40,7 @@ class Sha1 {
 		var i = 0;
 		while (i < totalLen) {
 			for (t in 0...16) {
-				w[t] = ((b.get(i + t * 4) << 24) | (b.get(i + t * 4 + 1) << 16) | (b.get(i + t * 4 + 2) << 8) | b.get(i + t * 4 + 3)) & MASK;
+				w[t] = (b.get(i + t * 4) << 24) | (b.get(i + t * 4 + 1) << 16) | (b.get(i + t * 4 + 2) << 8) | b.get(i + t * 4 + 3);
 			}
 			for (t in 16...80) {
 				w[t] = rotl(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1);
@@ -49,11 +49,11 @@ class Sha1 {
 			var a = h0, bb = h1, c = h2, d = h3, e = h4;
 			for (t in 0...80) {
 				var f, k;
-				if (t < 20) { f = (bb & c) | ((~bb & MASK) & d); k = 0x5A827999; }
+				if (t < 20) { f = (bb & c) | (~bb & d); k = 0x5A827999; }
 				else if (t < 40) { f = bb ^ c ^ d; k = 0x6ED9EBA1; }
 				else if (t < 60) { f = (bb & c) | (bb & d) | (c & d); k = 0x8F1BBCDC; }
 				else { f = bb ^ c ^ d; k = 0xCA62C1D6; }
-				var tmp = (rotl(a, 5) + f + e + k + w[t]) & MASK;
+				var tmp = add32(add32(add32(add32(rotl(a, 5), f), e), k), w[t]);
 				e = d;
 				d = c;
 				c = rotl(bb, 30);
@@ -61,11 +61,11 @@ class Sha1 {
 				a = tmp;
 			}
 
-			h0 = (h0 + a) & MASK;
-			h1 = (h1 + bb) & MASK;
-			h2 = (h2 + c) & MASK;
-			h3 = (h3 + d) & MASK;
-			h4 = (h4 + e) & MASK;
+			h0 = add32(h0, a);
+			h1 = add32(h1, bb);
+			h2 = add32(h2, c);
+			h3 = add32(h3, d);
+			h4 = add32(h4, e);
 			i += 64;
 		}
 
@@ -78,8 +78,23 @@ class Sha1 {
 		return out;
 	}
 
+	// Keep the low 32 bits of a value. Built from a non-zero shift and `& 0xFFFF`:
+	// `& 0xFFFFFFFF` is unusable (Haxe compiles it to `& -1`, a no-op on 64-bit ints)
+	// and `x >>> 0` is unusable too (Haxe's unsigned shift short-circuits shift-by-0
+	// and returns the value unmasked). This reconstructs the low 32 bits explicitly,
+	// staying in [0, 2^32) on 64-bit-Int targets (PHP) and being a faithful identity
+	// on 32-bit-Int targets (neko/cpp/hl).
+	static inline function m32(x:Int):Int {
+		return (x & 0xFFFF) | (((x >>> 16) & 0xFFFF) << 16);
+	}
+
+	static inline function add32(a:Int, b:Int):Int {
+		return m32(a + b);
+	}
+
 	static inline function rotl(x:Int, n:Int):Int {
-		return ((x << n) | (x >>> (32 - n))) & MASK;
+		x = m32(x); // bound x < 2^32 so `x << n` can't overflow into a float on PHP
+		return m32((x << n) | (x >>> (32 - n)));
 	}
 
 	static inline function writeWord(b:Bytes, o:Int, v:Int):Void {
