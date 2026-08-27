@@ -85,7 +85,7 @@ haxe -cp src -main Main -cpp bin/cpp && ./bin/cpp/Main peote-server.conf
 haxe -cp src -main Main --jvm bin/peote-server.jar && java -jar bin/peote-server.jar peote-server.conf
 # C# (needs: haxelib install hxcs, and mono to run)
 haxe -cp src -main Main -cs bin/cs && mono bin/cs/bin/Main.exe peote-server.conf
-# Lua (needs: luarocks install luasocket lrexlib-pcre2 bit32 luautf8)
+# Lua (needs: luarocks install luasocket lrexlib-pcre2 bit32 luautf8 luv)
 haxe -cp src -main Main -lua bin/peote-server.lua -D lua_ver=5.4 && lua5.4 bin/peote-server.lua peote-server.conf
 ```
 
@@ -104,7 +104,7 @@ was verified in this repo, not assumed):
 | **PHP** | ✅ runs | full suite in CI on **PHP 7.4 and 8.3** (needs the `sockets` + `mbstring` extensions). Haxe's own `sys/net/Socket.select` is broken here — it returns null entries after `accept` (and crashes in `spl_object_id` on PHP 8) — so `NetSocket` calls `socket_select` itself |
 | **JVM / Java** | ✅ runs | full suite in CI. Its `sys.net.Socket.select` / `setBlocking` throw `NotImplementedException` (4.3 and the 5.0 nightly), so `NetSocket` uses a `java.nio` (`Selector` + channels) backend instead |
 | **C#** (hxcs) | ✅ runs | full suite in CI (mono). .NET forbids the `NetworkStream` that hxcs's `accept()` builds on a non-blocking socket, so `NetSocket` keeps sockets **blocking** on C# — `select` still drives readiness and reads are one-per-event; the only trade-off is that writes block (vs. the non-blocking write backpressure other targets get) |
-| **Lua** | ✅ runs | full suite in CI (needs `-D lua_ver=5.4` and the `luasocket` / `lrexlib-pcre2` / `bit32` / `luautf8` rocks). Haxe's Lua `sys/net/Socket` is unusable for a reactor (its `select` loses handles, `listen` drops the bound socket, and `readBytes` blocks byte-by-byte), so `NetSocket` drives `luasocket` directly and reads bytes with native (non-UTF-8) string ops |
+| **Lua** | ✅ runs | full suite in CI (needs `-D lua_ver=5.4` and the `luasocket` / `lrexlib-pcre2` / `bit32` / `luautf8` / `luv` rocks). Haxe's Lua `sys/net/Socket` is unusable for a reactor (its `select` loses handles, `listen` drops the bound socket, and `readBytes` blocks byte-by-byte), so `NetSocket` drives `luasocket` directly and reads bytes with native (non-UTF-8) string ops |
 | **Go** (hx2go) | ❌ | experimental; `sys.net.Socket` `bind`/`listen`/`accept`/`select` are `TODO` stubs, so no real socket opens (the code still compiles + builds a Go binary — a compile-only CI job, allowed to fail, covers that) |
 
 ## Use as a library

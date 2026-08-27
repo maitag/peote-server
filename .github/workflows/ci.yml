@@ -95,8 +95,10 @@ jobs:
       - name: Set up Lua + rocks
         if: matrix.target == 'lua'
         run: |
-          sudo apt-get update && sudo apt-get install -y lua5.4 liblua5.4-dev luarocks libpcre2-dev
-          for rock in luasocket lrexlib-pcre2 bit32 luautf8; do
+          sudo apt-get update
+          sudo apt-get install -y lua5.4 liblua5.4-dev luarocks libpcre2-dev cmake libuv1-dev
+          # luv (libuv bindings) backs Sys/Timer on the Haxe Lua target and needs cmake.
+          for rock in luasocket lrexlib-pcre2 bit32 luautf8 luv; do
             sudo luarocks --lua-version 5.4 install "$rock"
           done
 
