@@ -15,8 +15,10 @@ share one server and can talk to each other through the same joint.
 
 - **Cross-target `sys.net.*`** — one source runs on **Neko, HashLink, hxcpp
   (native binary) and Python**; the full integration suite passes on all four in CI.
-  No external haxelib dependencies. (The Haxe/JVM target is *not* supported: its
-  `sys.net.Socket.setBlocking` is unimplemented, and the select reactor needs it.)
+  No external haxelib dependencies. (Two Haxe targets can't currently host the
+  server: **JVM**, whose `sys.net.Socket.setBlocking` is unimplemented, and **Go**
+  via hx2go, whose `sys.net.Socket` `bind`/`listen`/`select` are still `TODO` stubs
+  — the code compiles and runs on both, but no real socket is opened.)
 - **Single-threaded `Socket.select()` reactor** — reproduces the original's
   single-threaded event model. This is deliberate: the joints routing tables are
   shared mutable state mutated without locks, so a single-threaded reactor keeps
