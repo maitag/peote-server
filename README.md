@@ -14,12 +14,13 @@ share one server and can talk to each other through the same joint.
 ## Design
 
 - **Cross-target networking** — one source runs on **Neko, HashLink, hxcpp
-  (native binary), Python, PHP** (7.4 and 8.x), **the JVM and C#**; the full
-  integration suite passes on all of them in CI. Most targets use `sys.net.Socket`;
-  the JVM (whose `sys.net.Socket.select` is unimplemented) uses a `java.nio` backend,
-  and C# keeps its sockets blocking — both behind a single `#if` in
-  [`NetSocket`](src/peote/server/NetSocket.hx). No external haxelib dependencies.
-  (See [Target support](#target-support) for the details and the two remaining gaps.)
+  (native binary), Python, PHP** (7.4 and 8.x), **the JVM, C# and Lua** — every Haxe
+  target with sockets except Go. The full integration suite passes on all of them in
+  CI. Most use `sys.net.Socket`; where its `select` is unusable (JVM, Lua) or its
+  non-blocking mode breaks (C#), [`NetSocket`](src/peote/server/NetSocket.hx) supplies
+  a per-target backend (`java.nio` on the JVM, raw `luasocket` on Lua, blocking sockets
+  on C#) behind a single `#if`. No external haxelib dependencies.
+  (See [Target support](#target-support) for the details.)
 - **Single-threaded `Socket.select()` reactor** — reproduces the original's
   single-threaded event model. This is deliberate: the joints routing tables are
   shared mutable state mutated without locks, so a single-threaded reactor keeps
@@ -44,7 +45,7 @@ src/
     Connection.hx     per-connection state + the joint-protocol byte parser
     Joints.hx         the routing model (users, joints, connect/disconnect/broadcast)
     WebSocket.hx      server handshake + binary frame decode/encode
-    NetSocket.hx      socket abstraction (sys.net; java.nio on JVM; blocking on C#)
+    NetSocket.hx      socket abstraction (sys.net; java.nio on JVM; luasocket on Lua; blocking on C#)
     Config.hx         config-file parsing + defaults
     Logger.hx         logging (file / STDOUT, ACCESS / ERROR types)
     Bin.hx            small haxe.io.Bytes helpers
@@ -84,6 +85,8 @@ haxe -cp src -main Main -cpp bin/cpp && ./bin/cpp/Main peote-server.conf
 haxe -cp src -main Main --jvm bin/peote-server.jar && java -jar bin/peote-server.jar peote-server.conf
 # C# (needs: haxelib install hxcs, and mono to run)
 haxe -cp src -main Main -cs bin/cs && mono bin/cs/bin/Main.exe peote-server.conf
+# Lua (needs: luarocks install luasocket lrexlib-pcre2 bit32 luautf8)
+haxe -cp src -main Main -lua bin/peote-server.lua -D lua_ver=5.4 && lua5.4 bin/peote-server.lua peote-server.conf
 ```
 
 ## Target support
@@ -101,7 +104,7 @@ was verified in this repo, not assumed):
 | **PHP** | ✅ runs | full suite in CI on **PHP 7.4 and 8.3** (needs the `sockets` + `mbstring` extensions). Haxe's own `sys/net/Socket.select` is broken here — it returns null entries after `accept` (and crashes in `spl_object_id` on PHP 8) — so `NetSocket` calls `socket_select` itself |
 | **JVM / Java** | ✅ runs | full suite in CI. Its `sys.net.Socket.select` / `setBlocking` throw `NotImplementedException` (4.3 and the 5.0 nightly), so `NetSocket` uses a `java.nio` (`Selector` + channels) backend instead |
 | **C#** (hxcs) | ✅ runs | full suite in CI (mono). .NET forbids the `NetworkStream` that hxcs's `accept()` builds on a non-blocking socket, so `NetSocket` keeps sockets **blocking** on C# — `select` still drives readiness and reads are one-per-event; the only trade-off is that writes block (vs. the non-blocking write backpressure other targets get) |
-| **Lua** | ❌ | compiles and binds a real listening port (needs `-D lua_ver=5.4` and the `luasocket` / `lrexlib-pcre2` / `bit32` rocks), but Haxe's Lua `sys/net/Socket.select` returns freshly-wrapped Socket objects whose underlying handle isn't recoverable, so ready sockets can't be matched back to connections |
+| **Lua** | ✅ runs | full suite in CI (needs `-D lua_ver=5.4` and the `luasocket` / `lrexlib-pcre2` / `bit32` / `luautf8` rocks). Haxe's Lua `sys/net/Socket` is unusable for a reactor (its `select` loses handles, `listen` drops the bound socket, and `readBytes` blocks byte-by-byte), so `NetSocket` drives `luasocket` directly and reads bytes with native (non-UTF-8) string ops |
 | **Go** (hx2go) | ❌ | experimental; `sys.net.Socket` `bind`/`listen`/`accept`/`select` are `TODO` stubs, so no real socket opens (the code still compiles + builds a Go binary — a compile-only CI job, allowed to fail, covers that) |
 
 ## Use as a library
@@ -141,6 +144,7 @@ SERVER_CMD=bin/cpp/Main SERVER_ARGS=  node test/harness.js
 SERVER_CMD=php          SERVER_ARGS=bin/php/index.php node test/harness.js
 SERVER_CMD=java         SERVER_ARGS="-jar bin/peote-server.jar" node test/harness.js
 SERVER_CMD=mono         SERVER_ARGS=bin/cs/bin/Main.exe node test/harness.js
+SERVER_CMD=lua5.4       SERVER_ARGS=bin/peote-server.lua node test/harness.js
 ```
 
 The unit tests cover the routing model (create/connect/disconnect/broadcast,

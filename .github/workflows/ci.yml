@@ -15,7 +15,7 @@ concurrency:
 
 # The jobs below have no `needs:` between them, so they all run in parallel:
 #   - unit         x2  (Haxe 4.2.5, 4.3.7)
-#   - integration  x8  (neko, python, cpp, hl, php 7.4, php 8.3, jvm, cs — every supported target)
+#   - integration  x9  (neko, python, cpp, hl, php 7.4, php 8.3, jvm, cs, lua — every supported target)
 #   - go-compile   x1  (experimental, allowed to fail)
 
 jobs:
@@ -56,6 +56,7 @@ jobs:
           - { target: php83,  php: "8.3", server_cmd: php, server_args: bin/php/index.php }
           - { target: jvm,    server_cmd: java, server_args: "-jar bin/peote-server.jar" }
           - { target: cs,     server_cmd: mono, server_args: bin/cs/bin/Main.exe }
+          - { target: lua,    server_cmd: lua5.4, server_args: bin/peote-server.lua }
     steps:
       - uses: actions/checkout@v4
       - name: Set up Haxe + Neko
@@ -91,6 +92,14 @@ jobs:
           sudo apt-get update && sudo apt-get install -y mono-devel
           haxelib install hxcs --quiet --always
 
+      - name: Set up Lua + rocks
+        if: matrix.target == 'lua'
+        run: |
+          sudo apt-get update && sudo apt-get install -y lua5.4 liblua5.4-dev luarocks libpcre2-dev
+          for rock in luasocket lrexlib-pcre2 bit32 luautf8; do
+            sudo luarocks --lua-version 5.4 install "$rock"
+          done
+
       - name: Build & install HashLink core runtime
         if: matrix.target == 'hl'
         run: |
@@ -114,6 +123,7 @@ jobs:
             php74|php83) haxe -cp src -main Main -php bin/php ;;
             jvm)        haxe -cp src -main Main --jvm bin/peote-server.jar ;;
             cs)         haxe -cp src -main Main -cs bin/cs ;;
+            lua)        haxe -cp src -main Main -lua bin/peote-server.lua -D lua_ver=5.4 ;;
           esac
 
       # --- run the full suite against this target ---

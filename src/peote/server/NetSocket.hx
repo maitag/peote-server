@@ -134,16 +134,26 @@ class NetSocket {
 		sock.bind(new Host(host), port);
 	}
 
-	public inline function listen(connections:Int):Void
+	public inline function listen(connections:Int):Void {
+		// On Lua, luasocket's bind() already binds *and* listens, and the std's
+		// listen() would replace the bound socket with a fresh unbound one — so skip it.
+		#if !lua
 		sock.listen(connections);
+		#end
+	}
 
 	public inline function setBlocking(b:Bool):Void {
+		#if lua
+		// Haxe's Lua setBlocking only flips a flag; put the real luasocket handle into
+		// non-blocking mode so receive()/accept() return immediately.
+		if (!b) luaHandle().settimeout(0);
+		#elseif cs
 		// Keep sockets BLOCKING on C#: .NET forbids the NetworkStream that hxcs's
 		// accept() builds on a non-blocking socket (accepted sockets inherit the
 		// listener's mode). `select` still drives readiness, and readFrom() does a
 		// single read per event, so blocking sockets never actually block on read;
 		// writes block (the write-backpressure trade-off noted in the README).
-		#if !cs
+		#else
 		sock.setBlocking(b);
 		#end
 	}
@@ -159,8 +169,27 @@ class NetSocket {
 		return {host: p.host.toString(), port: p.port};
 	}
 
-	public inline function readBytes(buf:Bytes, pos:Int, len:Int):Int
+	public function readBytes(buf:Bytes, pos:Int, len:Int):Int {
+		#if lua
+		// Haxe's Lua readBytes reads one byte at a time and blocks until `len` arrive.
+		// Instead do a single non-blocking receive: on a short read luasocket returns
+		// (nil, 'timeout', partial) — the third value the typed API drops — so grab the
+		// partial.
+		var r = (cast luaHandle() : LuaReceiver).receive(len);
+		var s:String = (r.data != null) ? r.data : r.partial;
+		// Use native (byte-based) string ops — Haxe's Lua String is UTF-8-aware via
+		// luautf8, which would mangle/erroring on binary bytes (e.g. 0x80).
+		var n = (s == null) ? 0 : lua.NativeStringTools.len(s);
+		if (n == 0) {
+			if (r.err == "closed") throw new haxe.io.Eof();
+			throw haxe.io.Error.Blocked;
+		}
+		for (i in 0...n) buf.set(pos + i, lua.NativeStringTools.byte(s, i + 1));
+		return n;
+		#else
 		return sock.input.readBytes(buf, pos, len);
+		#end
+	}
 
 	public inline function writeBytes(buf:Bytes, pos:Int, len:Int):Int
 		return sock.output.writeBytes(buf, pos, len);
@@ -189,6 +218,22 @@ class NetSocket {
 			if (ns != null) out.push(ns);
 		});
 		return out;
+		#elseif lua
+		// Haxe's Lua Socket.select wraps ready sockets in fresh objects with no
+		// recoverable handle, so call luasocket.select directly over our own handles
+		// (which do expose `_socket`) and map the results back by identity.
+		var recvt = lua.Table.fromArray([for (ns in read) ns.luaHandle()]);
+		var sendt = lua.Table.fromArray([for (ns in write) ns.luaHandle()]);
+		var res = lua.lib.luasocket.Socket.select(recvt, sendt, timeout);
+		var out:Array<NetSocket> = [];
+		for (h in lua.Table.toArray(res.read)) {
+			for (ns in read)
+				if ((ns.luaHandle() : Dynamic) == h) {
+					out.push(ns);
+					break;
+				}
+		}
+		return out;
 		#else
 		// Socket.select returns the same Socket instances we passed; map them back to
 		// their NetSocket wrappers by identity.
@@ -215,5 +260,25 @@ class NetSocket {
 		return (php.Syntax.code("PHP_VERSION_ID") : Int) < 80000 ? php.Syntax.int(r) : php.Global.spl_object_id(cast r);
 	}
 	#end
+
+	#if lua
+	// The underlying luasocket handle behind Haxe's sys.net.Socket.
+	inline function luaHandle():lua.lib.luasocket.Socket
+		return @:privateAccess sock._socket;
+	#end
 }
+
+#if lua
+// luasocket's receive() returns (data, err, partial); `lua.Result` only exposes the
+// first two, so re-type the call to recover `partial` (the bytes read on a short read).
+@:multiReturn extern class LuaReceiveResult {
+	var data:String;
+	var err:String;
+	var partial:String;
+}
+
+extern class LuaReceiver {
+	function receive(n:Int):LuaReceiveResult;
+}
+#end
 #end
