@@ -123,6 +123,8 @@ jobs:
 
       - name: Install Haxe 5 nightly + hx2go
         run: |
+          # haxelib is a Neko program, so it needs libneko.so.2 at runtime.
+          sudo apt-get update && sudo apt-get install -y neko
           curl -fsSL https://build.haxe.org/builds/haxe/linux64/haxe_latest.tar.gz -o /tmp/haxe5.tar.gz
           mkdir -p /tmp/haxe5 && tar xzf /tmp/haxe5.tar.gz -C /tmp/haxe5 --strip-components=1
           echo "/tmp/haxe5" >> "$GITHUB_PATH"

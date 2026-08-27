@@ -92,6 +92,7 @@ was verified in this repo, not assumed):
 | **PHP** | ✅ runs | full suite in CI on **PHP 7.4 and 8.3** (needs the `sockets` + `mbstring` extensions). Haxe's own `sys/net/Socket.select` is broken here — it returns null entries after `accept` (and crashes in `spl_object_id` on PHP 8) — so the reactor calls `socket_select` itself (see `Server.selectReadable`) |
 | **JVM / Java** | ❌ | `sys.net.Socket.select` **and** `setBlocking` throw `NotImplementedException` (both Haxe 4.3 and the 5.0 nightly) |
 | **C#** (hxcs) | ⚠️ | works only with a *blocking-socket* reactor: .NET forbids the `NetworkStream` that `accept()` builds on a non-blocking socket. The current reactor is non-blocking (for write backpressure), so C# isn't wired up — a blocking variant would add it |
+| **Lua** | ❌ | compiles and binds a real listening port (needs `-D lua_ver=5.4` and the `luasocket` / `lrexlib-pcre2` / `bit32` rocks), but Haxe's Lua `sys/net/Socket.select` returns freshly-wrapped Socket objects whose underlying handle isn't recoverable, so ready sockets can't be matched back to connections |
 | **Go** (hx2go) | ❌ | experimental; `sys.net.Socket` `bind`/`listen`/`accept`/`select` are `TODO` stubs, so no real socket opens (the code still compiles + builds a Go binary — a compile-only CI job, allowed to fail, covers that) |
 
 ## Use as a library

@@ -29,6 +29,10 @@ class Server {
 	var listener:Socket;
 	var conns:Map<Int, Connection> = new Map();
 	var ipcount:Map<Int, String> = new Map(); // connection id -> client address
+	// socket -> connection. Kept here rather than on Socket.custom because that field
+	// is public on some targets but private on others (e.g. Lua); an ObjectMap works
+	// everywhere and by identity.
+	var socketConn:Map<Socket, Connection> = new Map();
 	var nextId:Int = 1;
 	var running:Bool = false;
 
@@ -63,7 +67,6 @@ class Server {
 		// A blocking-socket reactor variant would run on C#, but that trades away the
 		// non-blocking write backpressure below — so the API is left unchanged here.
 		listener.setBlocking(false);
-		listener.custom = null; // sentinel: the listening socket
 
 		logger.log("+ server " + addr + ":" + port + " started\n");
 		running = true;
@@ -89,7 +92,7 @@ class Server {
 				if (s == null) continue; // defensive
 				if (s == listener) acceptNew();
 				else {
-					var c:Connection = s.custom;
+					var c = socketConn.get(s);
 					if (c != null && !c.closed) readFrom(c);
 				}
 			}
@@ -166,7 +169,7 @@ class Server {
 		if (perIp <= config.getInt("max_connections_per_ip")) {
 			sock.setBlocking(false);
 			var conn = new Connection(this, nextId++, sock, addr, port);
-			sock.custom = conn;
+			socketConn.set(sock, conn);
 			conns.set(conn.id, conn);
 			ipcount.set(conn.id, addr);
 			conn.loginDeadline = now() + LOGIN_TIMEOUT;
@@ -298,6 +301,7 @@ class Server {
 		deleteUser(conn.id); // notify peers still connected
 		ipcount.remove(conn.id);
 		conns.remove(conn.id);
+		socketConn.remove(conn.socket);
 		try conn.socket.close() catch (e:Dynamic) {}
 
 		logger.log('[${conn.id}] Client ${conn.addr}:${conn.port} closed connection.\n');
