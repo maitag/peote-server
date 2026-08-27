@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (Haxe ${{ matrix.haxe }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both versions are verified to build and pass the full suite.
+        haxe: ["4.2.5", "4.3.7"]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Haxe + Neko
+        uses: krdlab/setup-haxe@v1
+        with:
+          haxe-version: ${{ matrix.haxe }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Versions
+        run: |
+          haxe --version
+          neko -version
+          node --version
+
+      - name: Unit tests (Joints, WebSocket codec, Config)
+        run: haxe test.hxml
+
+      - name: Build server (Neko)
+        run: haxe build.hxml
+
+      - name: Integration tests (TCP + WebSocket)
+        run: node test/harness.js
+
+      - name: Cross-target compile check (Python)
+        run: haxe -cp src -main Main -python bin/peote-server.py
+
+      - name: Cross-target compile check (HashLink)
+        run: haxe -cp src -main Main -hl bin/peote-server.hl

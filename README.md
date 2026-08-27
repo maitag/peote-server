@@ -1,5 +1,7 @@
 # peote-server
 
+[![CI](https://github.com/maitag/peote-server/actions/workflows/ci.yml/badge.svg)](https://github.com/maitag/peote-server/actions/workflows/ci.yml)
+
 A cross-platform TCP + WebSocket relay server speaking the
 [peote-net](https://github.com/maitag/peote-net) **"joints"** protocol, written in
 Haxe. It relays data between many clients with only `<= 2` bytes of overhead per
