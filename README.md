@@ -11,9 +11,6 @@ Raw TCP clients and WebSocket clients are both served on the same port,
 auto-detected per connection — so native peote-net clients and browser/JS clients
 share one server and can talk to each other through the same joint.
 
-> This is a Haxe port of the original Perl 5 / POE `peote-server`. The Perl sources
-> are preserved in this repository's git history.
-
 ## Design
 
 - **Cross-target `sys.net.*`** — one source, compiles to hxcpp (native binary),
