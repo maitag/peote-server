@@ -138,6 +138,83 @@ class WsClient extends Client {
   close() { if (this.sock) this.sock.destroy(); }
 }
 
+// deterministic PRNG (LCG) so stress-test failures reproduce
+function makeRng(seed) {
+  let s = seed >>> 0;
+  return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+}
+
+// A full raw peote-net client: parses the server's framing into owner/member data
+// and command responses, and can create/enter joints and send in either direction.
+// Used by the echo stress test (adapted from peote-net-test's methodology).
+class PeoteClient {
+  constructor(name) {
+    this.name = name; this.rx = Buffer.alloc(0);
+    this.cmdNr = 10; this.pending = new Map();
+    this.onOwnerData = null;  // (jointNrOwn, userNr, payload)  owner receives from a member
+    this.onMemberData = null; // (jointNrIn, payload)           member receives from the owner
+  }
+  connect() {
+    return new Promise((resolve, reject) => {
+      this.sock = net.connect(PORT, HOST, () => resolve());
+      this.sock.on('data', (d) => { this.rx = Buffer.concat([this.rx, d]); this.parse(); });
+      this.sock.on('error', () => {});
+      this.sock.once('error', reject);
+    });
+  }
+  close() { if (this.sock) this.sock.destroy(); }
+
+  // reassemble complete chunks by their declared length (handles TCP split/coalesce)
+  parse() {
+    let b = this.rx, pos = 0;
+    while (true) {
+      if (b.length - pos < 1) break;
+      const size1 = b[pos];
+      if (size1 === 0) {                          // command chunk: [0][len][payload]
+        if (b.length - pos < 2) break;
+        const len = b[pos + 1];
+        if (b.length - pos < 2 + len) break;
+        this.onCommand(b.slice(pos + 2, pos + 2 + len));
+        pos += 2 + len;
+      } else {
+        let hdr, dataLen;
+        if (size1 < 128) { hdr = 1; dataLen = size1; }
+        else { if (b.length - pos < 2) break; hdr = 2; dataLen = (size1 - 128) * 256 + b[pos + 1]; }
+        if (b.length - pos < hdr + dataLen) break;
+        this.onDataChunk(b.slice(pos + hdr, pos + hdr + dataLen));
+        pos += hdr + dataLen;
+      }
+    }
+    this.rx = b.slice(pos);
+  }
+  onCommand(payload) {
+    const first = payload[0];
+    if (this.pending.has(first)) { const r = this.pending.get(first); this.pending.delete(first); r(payload); }
+    // otherwise it's a server notification (0/1/2) or keep-alive -> ignore
+  }
+  onDataChunk(body) {
+    const j = body[0];
+    if (j >= 128) { if (this.onOwnerData) this.onOwnerData(j - 128, body[1], body.slice(2)); }
+    else { if (this.onMemberData) this.onMemberData(j, body.slice(1)); }
+  }
+  sendCommand(cmd, payloadBytes) {
+    const nr = this.cmdNr++; if (this.cmdNr > 250) this.cmdNr = 10;
+    return new Promise((resolve) => {
+      this.pending.set(nr, resolve);
+      this.sock.write(Buffer.from([0, cmd, nr, payloadBytes.length, ...payloadBytes]));
+    });
+  }
+  async create(name) { const p = await this.sendCommand(0, [...Buffer.from(name)]); return { status: p[1], nr: p[2] }; }
+  async enter(name) { const p = await this.sendCommand(1, [...Buffer.from(name)]); return { status: p[1], nr: p[2] }; }
+  frame(body) {
+    const L = body.length;
+    const hdr = L < 128 ? [L] : [(L >> 8) + 128, L & 255];
+    return Buffer.from([...hdr, ...body]);
+  }
+  sendToOwner(jointNrIn, payload) { this.sock.write(this.frame(Buffer.from([jointNrIn, ...payload]))); }
+  sendToMember(jointNrOwn, userNr, payload) { this.sock.write(this.frame(Buffer.from([jointNrOwn + 128, userNr, ...payload]))); }
+}
+
 const ROOM = [...Buffer.from('room')];
 
 // -------------------------------------------------------------- scenarios ---
@@ -331,6 +408,63 @@ async function wsRelayScenario() {
   RO.close(); WSm.close();
 }
 
+// Echo round-trip stress/fuzz — adapted from peote-net-test: concurrent owner/member
+// pairs bounce random-sized random-byte payloads through the relay and verify the
+// returned bytes match exactly. Exercises small+big chunk framing, TCP
+// coalescing/splitting, concurrency, volume, and end-to-end integrity.
+async function echoStressScenario() {
+  // Overridable for heavier local/CI stress: ECHO_PAIRS / ECHO_MSGS / ECHO_MAXLEN / ECHO_SEED
+  const env = (k, d) => (process.env[k] ? parseInt(process.env[k], 10) : d);
+  const PAIRS = env('ECHO_PAIRS', 8), MSGS = env('ECHO_MSGS', 40),
+    MAXLEN = env('ECHO_MAXLEN', 400), SEED = env('ECHO_SEED', 0xC0FFEE);
+  console.log(`\n== echo round-trip stress (${PAIRS} pairs x ${MSGS} random msgs, <= ${MAXLEN}B, adapted from peote-net-test) ==`);
+  const rng = makeRng(SEED);
+  let totalMsgs = 0, totalBytes = 0, ok = true;
+  const details = [];
+
+  const tasks = [];
+  for (let i = 0; i < PAIRS; i++) {
+    // pre-generate this pair's payloads from the shared seeded rng (before await, so
+    // sizes are deterministic regardless of connection timing)
+    const payloads = [];
+    for (let k = 0; k < MSGS; k++) {
+      const len = 1 + Math.floor(rng() * MAXLEN);
+      const p = Buffer.alloc(len);
+      for (let b = 0; b < len; b++) p[b] = Math.floor(rng() * 256);
+      payloads.push(p); totalMsgs++; totalBytes += len;
+    }
+    tasks.push((async () => {
+      const owner = new PeoteClient('own' + i), member = new PeoteClient('mem' + i);
+      await owner.connect(); await member.connect();
+      const jn = 'echo' + i;
+      const cr = await owner.create(jn);
+      if (cr.status !== 0) { ok = false; details.push(`pair ${i}: create status ${cr.status}`); return; }
+      owner.onOwnerData = (jointNrOwn, userNr, payload) => owner.sendToMember(jointNrOwn, userNr, payload); // echo
+      const en = await member.enter(jn);
+      if (en.status !== 0) { ok = false; details.push(`pair ${i}: enter status ${en.status}`); return; }
+
+      const recv = [];
+      member.onMemberData = (jointNrIn, payload) => recv.push(Buffer.from(payload));
+      for (const p of payloads) member.sendToOwner(en.nr, p);
+
+      const sent = Buffer.concat(payloads);
+      const start = Date.now();
+      const waitMs = Math.max(8000, (MSGS * MAXLEN) / 5); // scales with per-pair volume
+      const recvLen = () => recv.reduce((a, c) => a + c.length, 0);
+      while (recvLen() < sent.length && Date.now() - start < waitMs) await sleep(15);
+      const got = Buffer.concat(recv);
+      if (got.length !== sent.length || Buffer.compare(got, sent) !== 0) {
+        ok = false; details.push(`pair ${i}: sent ${sent.length}B got ${got.length}B, bytes ${Buffer.compare(got, sent) === 0 ? 'match' : 'DIFFER'}`);
+      }
+      owner.close(); member.close();
+    })());
+  }
+  await Promise.all(tasks);
+
+  if (ok) console.log(`  ok   ${totalMsgs} messages / ${totalBytes} bytes round-tripped byte-exact across ${PAIRS} concurrent joints`);
+  else { failures++; console.log('  FAIL echo stress:\n    ' + details.join('\n    ')); }
+}
+
 async function maxConnScenario() {
   console.log('\n== connection limit (max_connections_per_ip = 2) ==');
   const srv = cp.spawn('neko', ['bin/peote-server.n', 'test/maxconn.conf'], { cwd: ROOT });
@@ -391,6 +525,7 @@ async function main() {
     await isolationScenario();
     await wsHandshakeSmoke();
     await wsRelayScenario();
+    await echoStressScenario();
     await maxConnScenario();
   } catch (e) {
     failures++;

@@ -106,6 +106,16 @@ exclusion) / leave / delete / keep-alive — plus fragmentation, coalescing, a
 200-byte big chunk, malformed-input robustness, disconnect notifications, joint
 isolation, the connection-per-ip limit, and WebSocket relay (ws↔ws and raw↔ws).
 
+It also includes an **echo round-trip stress test** (adapted from
+[peote-net-test](https://github.com/maitag/peote-net/tree/master/testing/peote-net-test)):
+concurrent owner/member pairs bounce random-sized random-byte payloads through the
+relay and verify the returned bytes match exactly — fuzzing chunk framing, TCP
+segmentation, concurrency and volume. Turn it up with env vars, e.g.:
+
+```bash
+ECHO_PAIRS=24 ECHO_MSGS=150 ECHO_MAXLEN=2000 node test/harness.js
+```
+
 ## The joints protocol (wire format)
 
 All integers are single unsigned bytes unless noted.
