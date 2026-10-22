@@ -14,12 +14,13 @@ share one server and can talk to each other through the same joint.
 ## Design
 
 - **Cross-target networking** — one source runs on **Neko, HashLink, hxcpp
-  (native binary), Python, PHP** (7.4 and 8.x), **the JVM, C# and Lua** — every Haxe
-  target with sockets except Go. The full integration suite passes on all of them in
-  CI. Most use `sys.net.Socket`; where its `select` is unusable (JVM, Lua) or its
-  non-blocking mode breaks (C#), [`NetSocket`](src/peote/server/NetSocket.hx) supplies
-  a per-target backend (`java.nio` on the JVM, raw `luasocket` on Lua, blocking sockets
-  on C#) behind a single `#if`. No external haxelib dependencies.
+  (native binary), Python, PHP** (7.4 and 8.x), **the JVM, C#, Lua and Go** (via
+  [hx2go](https://github.com/go2hx/hx2go)) — every Haxe target with sockets. The full
+  integration suite passes on all of them in CI. Most use `sys.net.Socket`; where its
+  `select` is unusable (JVM, Lua, Go) or its non-blocking mode breaks (C#),
+  [`NetSocket`](src/peote/server/NetSocket.hx) supplies a per-target backend
+  (`java.nio` on the JVM, raw `luasocket` on Lua, its own select on Go, blocking
+  sockets on C#) behind a single `#if`. No external haxelib dependencies.
   (See [Target support](#target-support) for the details.)
 - **Single-threaded `Socket.select()` reactor** — reproduces the original's
   single-threaded event model. This is deliberate: the joints routing tables are
@@ -45,7 +46,7 @@ src/
     Connection.hx     per-connection state + the joint-protocol byte parser
     Joints.hx         the routing model (users, joints, connect/disconnect/broadcast)
     WebSocket.hx      server handshake + binary frame decode/encode
-    NetSocket.hx      socket abstraction (sys.net; java.nio on JVM; luasocket on Lua; blocking on C#)
+    NetSocket.hx      socket abstraction (sys.net; java.nio on JVM; luasocket on Lua; blocking on C#; own select on Go)
     Config.hx         config-file parsing + defaults
     Logger.hx         logging (file / STDOUT, ACCESS / ERROR types)
     Bin.hx            small haxe.io.Bytes helpers
@@ -87,6 +88,9 @@ haxe -cp src -main Main --jvm bin/peote-server.jar && java -jar bin/peote-server
 haxe -cp src -main Main -cs bin/cs && mono bin/cs/bin/Main.exe peote-server.conf
 # Lua (needs: luarocks install luasocket lrexlib-pcre2 bit32 luautf8 luv)
 haxe -cp src -main Main -lua bin/peote-server.lua -D lua_ver=5.4 && lua5.4 bin/peote-server.lua peote-server.conf
+# Go (needs: Haxe 5 nightly, Go, and haxelib git hx2go https://github.com/go2hx/hx2go)
+haxe -cp src -main Main -lib hx2go --xml bin/go/target.xml --custom-target go=bin/go \
+  && (cd bin/go/main && go build -o ../peote-server-go .) && bin/go/peote-server-go peote-server.conf
 ```
 
 ## Target support
@@ -105,7 +109,7 @@ was verified in this repo, not assumed):
 | **JVM / Java** | ✅ runs | full suite in CI. Its `sys.net.Socket.select` / `setBlocking` throw `NotImplementedException` (4.3 and the 5.0 nightly), so `NetSocket` uses a `java.nio` (`Selector` + channels) backend instead |
 | **C#** (hxcs) | ✅ runs | full suite in CI (mono). .NET forbids the `NetworkStream` that hxcs's `accept()` builds on a non-blocking socket, so `NetSocket` keeps sockets **blocking** on C# — `select` still drives readiness and reads are one-per-event; the only trade-off is that writes block (vs. the non-blocking write backpressure other targets get) |
 | **Lua** | ✅ runs | full suite in CI (needs `-D lua_ver=5.4` and the `luasocket` / `lrexlib-pcre2` / `bit32` / `luautf8` / `luv` rocks). Haxe's Lua `sys/net/Socket` is unusable for a reactor (its `select` loses handles, `listen` drops the bound socket, and `readBytes` blocks byte-by-byte), so `NetSocket` drives `luasocket` directly and reads bytes with native (non-UTF-8) string ops |
-| **Go** (hx2go) | ❌ | experimental; `sys.net.Socket` `bind`/`listen`/`accept`/`select` are `TODO` stubs, so no real socket opens (the code still compiles + builds a Go binary — a compile-only CI job, allowed to fail, covers that) |
+| **Go** (hx2go) | ✅ runs | full suite in CI (Haxe 5 nightly + latest hx2go; hx2go needs `--xml <out>/target.xml` for RTTI and resolves output paths relative to the cwd). hx2go's `Socket.select` throws when an idle client's readiness probe times out — failing the whole select whenever any client is idle — so `NetSocket` polls with its own probe that treats the timeout as not-ready. Like C#, writes block |
 
 ## Use as a library
 

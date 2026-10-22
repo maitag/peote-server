@@ -10,8 +10,8 @@ import haxe.io.Bytes;
 	target keeps using `sys.net.Socket`.
 
 	The dual implementation is confined to this file behind a single `#if`. All
-	per-target socket quirks live here too (SO_REUSEADDR on Python/PHP, PHP's broken
-	`Socket.select`), so the reactor in `Server.hx` stays single-source.
+	per-target socket quirks live here too (SO_REUSEADDR on Python/PHP, the broken
+	`Socket.select` on PHP, Lua and Go), so the reactor in `Server.hx` stays single-source.
 */
 #if (java || jvm)
 // ------------------------------------------------------------------ JVM (nio) --
@@ -244,7 +244,15 @@ class NetSocket {
 			rawRead.push(ns.sock);
 		}
 		var rawWrite:Array<Socket> = [for (ns in write) ns.sock];
+		#if go
+		// WORKAROUND: hx2go's Socket.select is broken (see Hx2goSelectWorkaround at the
+		// end of this file). Once fixed upstream, delete this #if, the workaround block,
+		// and restore the standard call:
+		// var res = Socket.select(rawRead, rawWrite, [], timeout);
+		var res = Hx2goSelectWorkaround.select(rawRead, timeout);
+		#else
 		var res = Socket.select(rawRead, rawWrite, [], timeout);
+		#end
 		var out:Array<NetSocket> = [];
 		for (s in res.read) {
 			var ns = lookup.get(s);
@@ -280,5 +288,36 @@ class NetSocket {
 extern class LuaReceiver {
 	function receive(n:Int):LuaReceiveResult;
 }
+#end
+
+#if go
+// ==================== WORKAROUND: hx2go Socket.select — delete as a block ====================
+// hx2go's Socket.select probes each client with a deadline-bounded `reader.peek(1).sure()`,
+// so an idle client's probe timing out THROWS instead of reporting "not ready" — one idle
+// client fails the whole select. This drop-in replacement (read set only, which is all
+// NetSocket uses) treats the timeout as not-ready; the listener's probe is fine as-is.
+// It reaches into hx2go's private Socket fields, so an upstream refactor may break the
+// build here. Once upstream is fixed: delete this block and the `#if go` in
+// NetSocket.select (restoring the standard Socket.select call there).
+private class Hx2goSelectWorkaround {
+	public static function select(read:Array<Socket>, timeout:Null<Float>):{read:Array<Socket>} {
+		var deadline = timeout == null ? null : haxe.Timer.stamp() + timeout;
+		while (true) {
+			var out = [for (s in read) if (readReady(s)) s];
+			if (out.length > 0 || (deadline != null && haxe.Timer.stamp() >= deadline)) return {read: out};
+		}
+	}
+
+	// Readable (or at EOF / errored, so the next read surfaces it) within a short probe.
+	static function readReady(s:Socket):Bool @:privateAccess {
+		if (s.serverMode) return s.readReady();
+		if (s.reader.buffered() > 0) return true;
+		s.conn.setReadDeadline(go.Time.now().add(go.Go.int64(go.Time.millisecond) * 1));
+		var t = s.reader.peek(1).tuple();
+		s.conn.setReadDeadline(Socket.zeroTime());
+		return t.error == null || t.error.error().indexOf("timeout") < 0;
+	}
+}
+// ================================== END WORKAROUND ==================================
 #end
 #end

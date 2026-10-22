@@ -15,8 +15,8 @@ concurrency:
 
 # The jobs below have no `needs:` between them, so they all run in parallel:
 #   - unit         x2  (Haxe 4.2.5, 4.3.7)
-#   - integration  x9  (neko, python, cpp, hl, php 7.4, php 8.3, jvm, cs, lua — every supported target)
-#   - go-compile   x1  (experimental, allowed to fail)
+#   - integration  x9  (neko, python, cpp, hl, php 7.4, php 8.3, jvm, cs, lua)
+#   - go           x1  (hx2go on the Haxe 5 nightly, full integration suite)
 
 jobs:
   # Compile + unit tests across the supported Haxe versions.
@@ -135,19 +135,21 @@ jobs:
           SERVER_CMD: ${{ matrix.server_cmd }}
           SERVER_ARGS: ${{ matrix.server_args }}
 
-  # Experimental Haxe -> Go via hx2go. Allowed to fail: hx2go is a preview and its
-  # sys.net.Socket is still stubbed, so this only checks that the server COMPILES to
-  # Go and the generated module builds — it does not run the server or the tests.
-  go-compile:
-    name: Go compile (hx2go, experimental)
+  # Haxe -> Go via hx2go (needs the Haxe 5 nightly), running the full integration
+  # suite. hx2go is tracked at its latest commit, so a regression upstream shows here.
+  go:
+    name: Integration (go, hx2go)
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.26"
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
 
       - name: Install Haxe 5 nightly + hx2go
         run: |
@@ -166,8 +168,14 @@ jobs:
       - name: Versions
         run: haxe --version && haxelib version && go version
 
-      - name: Compile server to Go
-        run: haxe -cp src -main Main -lib hx2go --custom-target go=goout
+      # hx2go requires --xml (RTTI); its output paths are relative to the cwd.
+      - name: Build (go)
+        run: |
+          haxe -cp src -main Main -lib hx2go --xml bin/go/target.xml --custom-target go=bin/go
+          cd bin/go/main && go build -o ../peote-server-go .
 
-      - name: Build the generated Go module
-        run: cd goout/main && go build -o /tmp/peote-server-go .
+      - name: Integration suite (go)
+        run: node test/harness.js
+        env:
+          SERVER_CMD: bin/go/peote-server-go
+          SERVER_ARGS: ""
