@@ -1,0 +1,26 @@
+# Default build: Neko (quick to run, good for development/testing).
+#   haxe build.hxml   &&   neko bin/peote-server.n [config-path]
+-cp src
+-main Main
+-neko bin/peote-server.n
+
+# Other cross-target sys backends (same source, uncomment one):
+#   --next
+#   -cp src
+#   -main Main
+#   -cpp bin/cpp            # native single binary (needs: haxelib install hxcpp)
+#
+#   --next
+#   -cp src
+#   -main Main
+#   -hl bin/peote-server.hl # HashLink
+#
+#   --next
+#   -cp src
+#   -main Main
+#   -python bin/peote-server.py
+#
+#   --next
+#   -cp src
+#   -main Main
+#   -java bin/java

@@ -1,2 +1,8 @@
 *.log
 peote.log
+
+.quimby
+
+# Haxe build output
+bin/
+dump/

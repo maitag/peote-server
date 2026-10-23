@@ -1,0 +1,12 @@
+{
+	"name": "peote-server",
+	"url": "https://github.com/maitag/peote-server",
+	"license": "GPL",
+	"tags": ["networking", "tcp", "websocket", "server", "peote", "peote-net"],
+	"description": "Cross-platform TCP + WebSocket relay server speaking the peote-net 'joints' protocol (up to 128 joints per user, 256 users per joint). Single-threaded sys.net.* select() reactor, dependency-free.",
+	"version": "0.1.0",
+	"classPath": "src",
+	"releasenote": "Initial Haxe release, ported from the original Perl 5 / POE peote-server.",
+	"contributors": ["maitag"],
+	"dependencies": {}
+}

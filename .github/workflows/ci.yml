@@ -1,0 +1,181 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The jobs below have no `needs:` between them, so they all run in parallel:
+#   - unit         x2  (Haxe 4.2.5, 4.3.7)
+#   - integration  x9  (neko, python, cpp, hl, php 7.4, php 8.3, jvm, cs, lua)
+#   - go           x1  (hx2go on the Haxe 5 nightly, full integration suite)
+
+jobs:
+  # Compile + unit tests across the supported Haxe versions.
+  unit:
+    name: Unit (Haxe ${{ matrix.haxe }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        haxe: ["4.2.5", "4.3.7"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Haxe + Neko
+        uses: krdlab/setup-haxe@v1
+        with:
+          haxe-version: ${{ matrix.haxe }}
+      - run: haxe --version
+      - name: Unit tests (Joints, WebSocket codec, SHA-1, Config)
+        run: haxe test.hxml
+      - name: Build server (Neko)
+        run: haxe build.hxml
+
+  # Build each supported runtime target and run the FULL integration suite on it.
+  # Every entry is a separate, parallel job.
+  integration:
+    name: Integration (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: neko,   server_cmd: neko,        server_args: bin/peote-server.n }
+          - { target: python, server_cmd: python3,     server_args: bin/peote-server.py }
+          - { target: cpp,    server_cmd: bin/cpp/Main, server_args: "" }
+          - { target: hl,     server_cmd: hl,          server_args: bin/peote-server.hl }
+          - { target: php74,  php: "7.4", server_cmd: php, server_args: bin/php/index.php }
+          - { target: php83,  php: "8.3", server_cmd: php, server_args: bin/php/index.php }
+          - { target: jvm,    server_cmd: java, server_args: "-jar bin/peote-server.jar" }
+          - { target: cs,     server_cmd: mono, server_args: bin/cs/bin/Main.exe }
+          - { target: lua,    server_cmd: lua5.4, server_args: bin/peote-server.lua }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Haxe + Neko
+        uses: krdlab/setup-haxe@v1
+        with:
+          haxe-version: 4.3.7
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # --- per-target toolchain ---
+      - name: Install hxcpp
+        if: matrix.target == 'cpp'
+        run: haxelib install hxcpp --quiet --always
+
+      - name: Set up PHP
+        if: startsWith(matrix.target, 'php')
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: sockets, mbstring
+
+      - name: Set up JDK + hxjava
+        if: matrix.target == 'jvm'
+        run: |
+          sudo apt-get update && sudo apt-get install -y default-jdk
+          haxelib install hxjava --quiet --always
+
+      - name: Set up Mono + hxcs
+        if: matrix.target == 'cs'
+        run: |
+          sudo apt-get update && sudo apt-get install -y mono-devel
+          haxelib install hxcs --quiet --always
+
+      - name: Set up Lua + rocks
+        if: matrix.target == 'lua'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4 liblua5.4-dev luarocks libpcre2-dev cmake libuv1-dev
+          # luv (libuv bindings) backs Sys/Timer on the Haxe Lua target and needs cmake.
+          for rock in luasocket lrexlib-pcre2 bit32 luautf8 luv; do
+            sudo luarocks --lua-version 5.4 install "$rock"
+          done
+
+      - name: Build & install HashLink core runtime
+        if: matrix.target == 'hl'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libpcre2-dev zlib1g-dev libuv1-dev
+          git clone --depth 1 --branch 1.16 https://github.com/HaxeFoundation/hashlink /tmp/hashlink
+          make -C /tmp/hashlink hl          # core only — the pure-Haxe SHA-1 means no fmt.hdll
+          sudo cp /tmp/hashlink/hl /usr/local/bin/
+          sudo cp /tmp/hashlink/libhl.so /usr/local/lib/
+          sudo ldconfig
+          hl --version
+
+      # --- build the target ---
+      - name: Build (${{ matrix.target }})
+        run: |
+          case "${{ matrix.target }}" in
+            neko)       haxe build.hxml ;;
+            python)     haxe -cp src -main Main -python bin/peote-server.py ;;
+            cpp)        haxe -cp src -main Main -cpp bin/cpp ;;
+            hl)         haxe -cp src -main Main -hl bin/peote-server.hl ;;
+            php74|php83) haxe -cp src -main Main -php bin/php ;;
+            jvm)        haxe -cp src -main Main --jvm bin/peote-server.jar ;;
+            cs)         haxe -cp src -main Main -cs bin/cs ;;
+            lua)        haxe -cp src -main Main -lua bin/peote-server.lua -D lua_ver=5.4 ;;
+          esac
+
+      # --- run the full suite against this target ---
+      - name: Integration suite (${{ matrix.target }})
+        run: node test/harness.js
+        env:
+          SERVER_CMD: ${{ matrix.server_cmd }}
+          SERVER_ARGS: ${{ matrix.server_args }}
+
+  # Haxe -> Go via hx2go (needs the Haxe 5 nightly), running the full integration
+  # suite. hx2go is tracked at its latest commit, so a regression upstream shows here.
+  go:
+    name: Integration (go, hx2go)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Haxe 5 nightly + hx2go
+        run: |
+          # haxelib is a Neko program, so it needs libneko.so.2 at runtime.
+          sudo apt-get update && sudo apt-get install -y neko
+          curl -fsSL https://build.haxe.org/builds/haxe/linux64/haxe_latest.tar.gz -o /tmp/haxe5.tar.gz
+          mkdir -p /tmp/haxe5 && tar xzf /tmp/haxe5.tar.gz -C /tmp/haxe5 --strip-components=1
+          echo "/tmp/haxe5" >> "$GITHUB_PATH"
+          echo "HAXE_STD_PATH=/tmp/haxe5/std" >> "$GITHUB_ENV"
+          echo "HAXELIB_PATH=/tmp/haxe5lib" >> "$GITHUB_ENV"
+          export HAXELIB_PATH=/tmp/haxe5lib
+          mkdir -p /tmp/haxe5lib
+          /tmp/haxe5/haxelib setup /tmp/haxe5lib
+          /tmp/haxe5/haxelib git hx2go https://github.com/go2hx/hx2go
+
+      - name: Versions
+        run: haxe --version && haxelib version && go version
+
+      # hx2go requires --xml (RTTI); its output paths are relative to the cwd.
+      - name: Build (go)
+        run: |
+          haxe -cp src -main Main -lib hx2go --xml bin/go/target.xml --custom-target go=bin/go
+          cd bin/go/main && go build -o ../peote-server-go .
+
+      - name: Integration suite (go)
+        run: node test/harness.js
+        env:
+          SERVER_CMD: bin/go/peote-server-go
+          SERVER_ARGS: ""
